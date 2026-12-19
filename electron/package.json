@@ -1,0 +1,49 @@
+{
+  "name": "urc-wesm-suite-desktop",
+  "productName": "URC-WESM Suite",
+  "version": "1.0.0",
+  "description": "URC-WESM Suite v1.0.0 Standalone Desktop Application",
+  "main": "main.cjs",
+  "author": "URC KBFPP WESM Operations",
+  "scripts": {
+    "build:exe": "electron-builder --win portable --x64"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.urc.wesm.suite.v100",
+    "productName": "URC-WESM Suite",
+    "compression": "store",
+    "npmRebuild": false,
+    "buildDependenciesFromSource": false,
+    "directories": {
+      "output": "dist-exe"
+    },
+    "asar": true,
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "app-dist/**/*",
+      "app-server/**/*",
+      "!app-dist/assets/aistudio/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "URC-WESM-Suite.exe",
+      "unpackDirName": "URC-WESM-Suite-v1.0.0"
+    }
+  }
+}

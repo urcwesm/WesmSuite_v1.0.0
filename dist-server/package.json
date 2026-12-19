@@ -1,0 +1,9 @@
+{
+  "name": "urc-wesm-suite",
+  "bin": "index.cjs",
+  "pkg": {
+    "assets": [
+      "../dist/**/*"
+    ]
+  }
+}

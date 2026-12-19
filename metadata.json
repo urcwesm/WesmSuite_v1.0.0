@@ -1,0 +1,6 @@
+{
+  "name": "URC-WESM Suite",
+  "description": "All-In-One WESM Logsheet, Significant Event Report, Weekly Event Report, NMMS Nomination Generator, and GitHub Releases Over-The-Air Updater.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
