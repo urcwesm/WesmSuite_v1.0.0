@@ -97,6 +97,7 @@ async function createDesktopWindow() {
     autoHideMenuBar: true,
     backgroundColor: '#090d16',
     title: 'URC-WESM Suite v1.0.0',
+    icon: path.join(__dirname, 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,

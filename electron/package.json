@@ -26,6 +26,7 @@
     "files": [
       "main.cjs",
       "preload.cjs",
+      "icon.png",
       "app-dist/**/*",
       "app-server/**/*",
       "!app-dist/assets/aistudio/**/*"

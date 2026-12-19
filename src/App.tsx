@@ -442,8 +442,14 @@ export default function App() {
                   <div className="app-drag-region -mx-2 -mt-2 px-2 pt-2 pb-1">
                     <div
                       onClick={() => setActiveTab('dashboard')}
-                      className="app-no-drag inline-block cursor-pointer select-none"
+                      className="app-no-drag flex items-center gap-2.5 cursor-pointer select-none"
                     >
+                      <img
+                        src="/app-icon.png"
+                        alt="URC-WESM Suite"
+                        referrerPolicy="no-referrer"
+                        className="h-9 w-9 shrink-0 rounded-xl shadow-md"
+                      />
                       <div className="font-display text-base font-extrabold tracking-tight">
                         URC-WESM Suite
                       </div>
@@ -512,6 +518,14 @@ export default function App() {
                 style={{ backgroundColor: 'var(--theme-card)', borderColor: 'var(--theme-border)' }}
               >
                 <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
+                  {isTopNavLayout && (
+                    <img
+                      src="/app-icon.png"
+                      alt="URC-WESM Suite"
+                      referrerPolicy="no-referrer"
+                      className="h-7 w-7 shrink-0 rounded-lg shadow-sm"
+                    />
+                  )}
                   <span className="font-display text-lg sm:text-xl font-bold" style={{ color: 'var(--theme-sub)' }}>
                     URC-WESM
                   </span>
