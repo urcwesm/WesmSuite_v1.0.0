@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>URC-WESM MPI Bridge</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="card">
+      <div class="header">
+        <h1>URC-WESM MPI Bridge v1.9.11</h1>
+        <span class="sub">Mouse-Proof XML Attacher</span>
+      </div>
+
+      <div class="status-grid">
+        <div class="status-row">
+          <span>Desktop App</span>
+          <strong id="appStatus" class="badge off">Checking...</strong>
+        </div>
+        <div class="status-row">
+          <span>MPI Tab (- MPI -)</span>
+          <strong id="tabStatus" class="badge warn">Checking...</strong>
+        </div>
+        <div class="status-row">
+          <span>Upload Bid Icon</span>
+          <strong id="iconStatus" class="badge off">Auto-detect</strong>
+        </div>
+      </div>
+
+      <div class="actions">
+        <button id="pickIconBtn" type="button">Pick Upload Bid Icon (1-Click)</button>
+        <button id="testClickBtn" type="button" class="secondary">Test Click Icon</button>
+      </div>
+
+      <p id="lastMsg" class="note">Waiting for URC-WESM Suite...</p>
+
+      <div class="field">
+        <label for="bridgeUrl">Local Bridge URL</label>
+        <div class="input-row">
+          <input id="bridgeUrl" type="url" placeholder="http://127.0.0.1:47821" />
+          <button id="saveUrlBtn" type="button">Save</button>
+        </div>
+      </div>
+
+      <div class="actions row">
+        <button id="inspectBtn" type="button" class="secondary">Copy Selectors</button>
+        <button id="clearBtn" type="button" class="secondary">Reset Picks</button>
+      </div>
+    </div>
+    <script src="popup.js"></script>
+  </body>
+</html>

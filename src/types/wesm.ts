@@ -46,6 +46,7 @@ export interface SerFormData {
   sigDataUrl: string;
   sigFileName: string;
   sigPos: SigPosition;
+  sigPos2?: SigPosition;
 }
 
 export interface ScannedSerEvent {
@@ -85,6 +86,7 @@ export interface GitHubReleaseAsset {
   download_count: number;
   browser_download_url: string;
   content_type: string;
+  digest?: string;
 }
 
 export interface GitHubRelease {
@@ -114,6 +116,9 @@ export interface AppSettings {
   themeName: string;
   layoutDesignId: string;
   outputDirectory: string;
+  serScanDirectory?: string;
+  sbFilePath?: string;
+  sbFileName?: string;
   layoutDensity: 'compact' | 'comfortable' | 'spacious';
   cornerRadius: 'sharp' | 'rounded' | 'pill';
   surfaceStyle: 'flat' | 'elevated';
@@ -123,12 +128,20 @@ export interface AppSettings {
   werCc: string;
   serSigDataUrl: string;
   serSigName: string;
+  serSigFilePath?: string;
   serSigPos: SigPosition;
+  serSigPos2?: SigPosition;
   werSigDataUrl: string;
   werSigName: string;
+  werSigFilePath?: string;
   werSigPos: SigPosition;
+  werSigPos2?: SigPosition;
   todayResetOffset: number;
   todayResetDate: string;
+  showChecklistPanel?: boolean;
+  showClockPanel?: boolean;
+  showHistoryPanel?: boolean;
+  showActivityPanel?: boolean;
 }
 
 export interface SessionLogEntry {
@@ -136,4 +149,20 @@ export interface SessionLogEntry {
   time: string;
   message: string;
   level: 'info' | 'success' | 'warn' | 'error';
+}
+
+export interface UpdateProgressState {
+  active: boolean;
+  tagName: string;
+  stage: 'starting' | 'downloading' | 'verifying' | 'installing' | 'error';
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  message: string;
+}
+
+export interface DesktopExecutableInfo {
+  sha256: string | null;
+  installedTag: string | null;
+  isPackagedExe: boolean;
 }

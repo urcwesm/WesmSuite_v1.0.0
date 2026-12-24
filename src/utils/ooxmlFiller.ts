@@ -52,7 +52,14 @@ export function dateTimeToExcelSerial(dt: Date): number {
 }
 
 function tryParseMmDdYyyyToSerial(raw: string): number | null {
-  const m = raw.trim().match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/);
+  const trimmed = raw.trim();
+  const ymd = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (ymd) {
+    return dateToExcelSerial(
+      new Date(parseInt(ymd[1], 10), parseInt(ymd[2], 10) - 1, parseInt(ymd[3], 10))
+    );
+  }
+  const m = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/);
   if (!m) return null;
   const month = parseInt(m[1], 10);
   const day = parseInt(m[2], 10);
@@ -294,7 +301,8 @@ export function setWorksheetCell(
 function updateFormulaCellCache(
   sheetXml: string,
   coord: string,
-  cachedValue: number | null
+  cachedValue: number | null,
+  styleId?: string
 ): string {
   const sheetDataStart = sheetXml.indexOf('<sheetData');
   if (sheetDataStart < 0) return sheetXml;
@@ -313,7 +321,12 @@ function updateFormulaCellCache(
     for (const cell of cells) {
       const cMatch = cell.attrs.match(/\br="([^"]+)"/);
       if (cMatch?.[1].toUpperCase() === coord && cell.inner !== null) {
-        const attrs = cell.attrs.replace(/\s+\bt="[^"]*"/g, '');
+        let attrs = cell.attrs.replace(/\s+\bt="[^"]*"/g, '');
+        if (styleId) {
+          attrs = /\bs="[^"]*"/.test(attrs)
+            ? attrs.replace(/\bs="[^"]*"/, `s="${styleId}"`)
+            : `${attrs} s="${styleId}"`;
+        }
         let inner = cell.inner.replace(/<v\b[^>]*>[\s\S]*?<\/v>|<v\s*\/>/g, '');
         if (cachedValue !== null && Number.isFinite(cachedValue)) {
           inner += `<v>${cachedValue}</v>`;
@@ -328,6 +341,51 @@ function updateFormulaCellCache(
         );
       }
     }
+  }
+  return sheetXml;
+}
+
+function clearWorksheetCellToEmpty(sheetXml: string, coord: string, styleId?: string): string {
+  const { colNum, rowNum } = parseCellCoord(coord);
+  const sheetDataStart = sheetXml.indexOf('<sheetData');
+  if (sheetDataStart < 0) return sheetXml;
+  const sheetDataOpenEnd = sheetXml.indexOf('>', sheetDataStart) + 1;
+  const sheetDataEnd = sheetXml.indexOf('</sheetData>', sheetDataOpenEnd);
+  if (sheetDataEnd < 0) return sheetXml;
+
+  const sdInner = sheetXml.slice(sheetDataOpenEnd, sheetDataEnd);
+  const rows = scanTopLevelElements(sdInner, 'row');
+  for (const row of rows) {
+    const rMatch = row.attrs.match(/\br="(\d+)"/);
+    if (!rMatch || parseInt(rMatch[1], 10) !== rowNum || row.inner === null) continue;
+    const cells = scanTopLevelElements(row.inner, 'c');
+    for (const cell of cells) {
+      const cMatch = cell.attrs.match(/\br="([^"]+)"/);
+      if (cMatch?.[1].toUpperCase() === coord) {
+        const existingStyleMatch = cell.attrs.match(/\bs="([^"]*)"/);
+        const resolvedStyle = styleId ?? existingStyleMatch?.[1];
+        const sAttr = resolvedStyle ? ` s="${resolvedStyle}"` : '';
+        const newCell = `<c r="${coord}"${sAttr}/>`;
+        const updatedRowInner = row.inner.slice(0, cell.start) + newCell + row.inner.slice(cell.end);
+        const updatedRow = `<row${row.attrs}>${updatedRowInner}</row>`;
+        const newSdInner = sdInner.slice(0, row.start) + updatedRow + sdInner.slice(row.end);
+        return sheetXml.slice(0, sheetDataOpenEnd) + newSdInner + sheetXml.slice(sheetDataEnd);
+      }
+    }
+    const sAttr = styleId ? ` s="${styleId}"` : '';
+    const newCell = `<c r="${coord}"${sAttr}/>`;
+    let insertAt = row.inner.length;
+    for (const cell of cells) {
+      const cMatch = cell.attrs.match(/\br="([A-Z]+)\d+"/i);
+      if (cMatch && colToNumber(cMatch[1].toUpperCase()) > colNum) {
+        insertAt = cell.start;
+        break;
+      }
+    }
+    const updatedRowInner = row.inner.slice(0, insertAt) + newCell + row.inner.slice(insertAt);
+    const updatedRow = `<row${row.attrs}>${updatedRowInner}</row>`;
+    const newSdInner = sdInner.slice(0, row.start) + updatedRow + sdInner.slice(row.end);
+    return sheetXml.slice(0, sheetDataOpenEnd) + newSdInner + sheetXml.slice(sheetDataEnd);
   }
   return sheetXml;
 }
@@ -719,6 +777,101 @@ export async function buildSerWorkbooksFromTemplate(params: {
 /* ============================================================================
  * OPTION 3: Weekly Event Report (WER) Template Filler
  * ============================================================================ */
+function cloneXfWithCenteredAlignment(xfXml: string): string {
+  const alignTag = '<alignment horizontal="center" vertical="center" wrapText="1"/>';
+  if (xfXml.endsWith('/>')) {
+    const open = xfXml.slice(0, -2);
+    const withApply = /\bapplyAlignment="1"/.test(open) ? open : `${open} applyAlignment="1"`;
+    return `${withApply}>${alignTag}</xf>`;
+  }
+  const openEnd = xfXml.indexOf('>');
+  if (openEnd < 0) return xfXml;
+  let openTag = xfXml.slice(0, openEnd);
+  if (!/\bapplyAlignment="1"/.test(openTag)) {
+    openTag = openTag.replace(/\s+applyAlignment="[^"]*"/, '') + ' applyAlignment="1"';
+  }
+  let inner = xfXml.slice(openEnd + 1, xfXml.lastIndexOf('</xf>'));
+  if (/<alignment\b[^>]*\/>/.test(inner)) {
+    inner = inner.replace(/<alignment\b[^>]*\/>/, alignTag);
+  } else if (/<alignment\b[^>]*>[\s\S]*?<\/alignment>/.test(inner)) {
+    inner = inner.replace(/<alignment\b[^>]*>[\s\S]*?<\/alignment>/, alignTag);
+  } else {
+    inner = `${alignTag}${inner}`;
+  }
+  return `${openTag}>${inner}</xf>`;
+}
+
+function ensureCenteredWerStyles(stylesXml: string): {
+  stylesXml: string;
+  outageUnitXfId: string;
+  outageDateXfId: string;
+  outageTimeXfId: string;
+  outageDurationXfId: string;
+  outageTextXfId: string;
+  outageNoXfId: string;
+  genNoXfId: string;
+  genDateXfId: string;
+  genMwhXfId: string;
+} {
+  const xfMatch = stylesXml.match(/<cellXfs\b([^>]*)>([\s\S]*?)<\/cellXfs>/);
+  if (!xfMatch) {
+    return {
+      stylesXml,
+      outageUnitXfId: '40',
+      outageDateXfId: '20',
+      outageTimeXfId: '29',
+      outageDurationXfId: '28',
+      outageTextXfId: '27',
+      outageNoXfId: '31',
+      genNoXfId: '8',
+      genDateXfId: '10',
+      genMwhXfId: '9',
+    };
+  }
+
+  const existingXfs =
+    xfMatch[2].match(/<xf\b[^>]*?(?:\/>|>[\s\S]*?<\/xf>)/g) ?? [];
+  const addedXfs: string[] = [];
+
+  const cloneBySourceIndex = (srcIdx: number): string => {
+    const src = existingXfs[srcIdx];
+    if (!src) return String(srcIdx);
+    const newIdx = existingXfs.length + addedXfs.length;
+    addedXfs.push(cloneXfWithCenteredAlignment(src));
+    return String(newIdx);
+  };
+
+  const outageUnitXfId = cloneBySourceIndex(40);
+  const outageDateXfId = cloneBySourceIndex(20);
+  const outageTimeXfId = cloneBySourceIndex(29);
+  const outageDurationXfId = cloneBySourceIndex(28);
+  const outageTextXfId = cloneBySourceIndex(27);
+  const outageNoXfId = cloneBySourceIndex(31);
+  const genNoXfId = cloneBySourceIndex(8);
+  const genDateXfId = cloneBySourceIndex(10);
+  const genMwhXfId = cloneBySourceIndex(9);
+
+  const totalCount = existingXfs.length + addedXfs.length;
+  const newAttrs = xfMatch[1].replace(/\bcount="\d+"/, `count="${totalCount}"`);
+  const updatedStylesXml = stylesXml.replace(
+    xfMatch[0],
+    `<cellXfs${newAttrs}>${xfMatch[2]}${addedXfs.join('')}</cellXfs>`
+  );
+
+  return {
+    stylesXml: updatedStylesXml,
+    outageUnitXfId,
+    outageDateXfId,
+    outageTimeXfId,
+    outageDurationXfId,
+    outageTextXfId,
+    outageNoXfId,
+    genNoXfId,
+    genDateXfId,
+    genMwhXfId,
+  };
+}
+
 export async function buildWerFromTemplate(params: {
   unitLabel: string; // '1(30MW)' or '2(16MW)'
   unitEvents: ScannedSerEvent[];
@@ -729,6 +882,13 @@ export async function buildWerFromTemplate(params: {
   const tplBytes = await loadBundledTemplate('wer_template.xlsx');
   const zip = await JSZip.loadAsync(tplBytes);
 
+  // 0. Ensure horizontally + vertically centered wrapText styles in xl/styles.xml
+  const rawStylesXml = await zip.file('xl/styles.xml')?.async('string');
+  const werStyles = ensureCenteredWerStyles(rawStylesXml || '');
+  if (rawStylesXml) {
+    zip.file('xl/styles.xml', werStyles.stylesXml);
+  }
+
   // 1. Update "Outage State" (xl/worksheets/sheet1.xml)
   let outageXml = await zip.file('xl/worksheets/sheet1.xml')?.async('string');
   if (!outageXml) throw new Error('WER template missing "Outage State" worksheet.');
@@ -736,7 +896,12 @@ export async function buildWerFromTemplate(params: {
   outageXml = setWorksheetCell(outageXml, 'D7', {
     kind: 'inlineStr',
     value: unitLabel,
+    styleId: werStyles.outageUnitXfId,
   });
+
+  if (unitEvents.length === 0) {
+    outageXml = clearWorksheetCellToEmpty(outageXml, 'A14', werStyles.outageNoXfId);
+  }
 
   unitEvents.forEach((ev, idx) => {
     const r = 14 + idx;
@@ -745,61 +910,83 @@ export async function buildWerFromTemplate(params: {
     const dInSerial = tryParseMmDdYyyyToSerial(ev.dateIn);
     const tInSerial = tryParseTimeToSerial(ev.timeIn);
 
+    outageXml = setWorksheetCell(outageXml!, `A${r}`, {
+      kind: 'number',
+      value: idx + 1,
+      styleId: werStyles.outageNoXfId,
+    });
     outageXml = setWorksheetCell(
       outageXml!,
       `B${r}`,
       dOutSerial !== null
-        ? { kind: 'number', value: dOutSerial, styleId: '20' }
-        : { kind: 'inlineStr', value: ev.dateOut, styleId: '20' }
+        ? { kind: 'number', value: dOutSerial, styleId: werStyles.outageDateXfId }
+        : { kind: 'inlineStr', value: ev.dateOut, styleId: werStyles.outageDateXfId }
     );
     outageXml = setWorksheetCell(
       outageXml!,
       `C${r}`,
       tOutSerial !== null
-        ? { kind: 'number', value: tOutSerial, styleId: '29' }
-        : { kind: 'inlineStr', value: ev.timeOut, styleId: '29' }
+        ? { kind: 'number', value: tOutSerial, styleId: werStyles.outageTimeXfId }
+        : { kind: 'inlineStr', value: ev.timeOut, styleId: werStyles.outageTimeXfId }
     );
     outageXml = setWorksheetCell(
       outageXml!,
       `D${r}`,
       dInSerial !== null
-        ? { kind: 'number', value: dInSerial, styleId: '20' }
-        : { kind: 'inlineStr', value: ev.dateIn, styleId: '20' }
+        ? { kind: 'number', value: dInSerial, styleId: werStyles.outageDateXfId }
+        : { kind: 'inlineStr', value: ev.dateIn, styleId: werStyles.outageDateXfId }
     );
     outageXml = setWorksheetCell(
       outageXml!,
       `E${r}`,
       tInSerial !== null
-        ? { kind: 'number', value: tInSerial, styleId: '29' }
-        : { kind: 'inlineStr', value: ev.timeIn, styleId: '29' }
+        ? { kind: 'number', value: tInSerial, styleId: werStyles.outageTimeXfId }
+        : { kind: 'inlineStr', value: ev.timeIn, styleId: werStyles.outageTimeXfId }
     );
 
     const computedHours =
       dOutSerial !== null && tOutSerial !== null && dInSerial !== null && tInSerial !== null
         ? ((dInSerial + tInSerial) - (dOutSerial + tOutSerial)) * 24
         : null;
-    outageXml = updateFormulaCellCache(outageXml!, `F${r}`, computedHours);
+    outageXml = updateFormulaCellCache(
+      outageXml!,
+      `F${r}`,
+      computedHours,
+      werStyles.outageDurationXfId
+    );
 
     outageXml = setWorksheetCell(outageXml!, `G${r}`, {
       kind: 'inlineStr',
       value: ev.classification,
-      styleId: '27',
+      styleId: werStyles.outageTextXfId,
     });
     outageXml = setWorksheetCell(outageXml!, `H${r}`, {
       kind: 'inlineStr',
-      value: ev.causeCode || '0',
-      styleId: '27',
+      value: ev.causeCode ?? '',
+      styleId: werStyles.outageTextXfId,
     });
     outageXml = setWorksheetCell(outageXml!, `I${r}`, {
       kind: 'inlineStr',
       value: ev.remarks,
-      styleId: '27',
+      styleId: werStyles.outageTextXfId,
     });
+
+    // PS1 AutoFit row height parity so wrapped Remarks / Classification never clip
+    const estimateLines = (txt: string, charsPerLine: number) =>
+      txt
+        .split(/\r?\n/)
+        .reduce((acc, part) => acc + Math.max(1, Math.ceil(part.trim().length / charsPerLine)), 0);
+    const maxLines = Math.max(
+      estimateLines(ev.remarks || '', 38),
+      estimateLines(ev.classification || '', 16)
+    );
+    const autoHeightPt = Math.max(18, maxLines * 14.5 + 6);
+    outageXml = setRowHeight(outageXml!, r, autoHeightPt);
   });
 
-  // Ensure F14..F36 unused formula rows also drop t="str" so Excel formats clean numbers when filled later
+  // Ensure F14..F36 unused formula rows also drop t="str" and keep centered alignment
   for (let r = 14 + unitEvents.length; r <= 36; r++) {
-    outageXml = updateFormulaCellCache(outageXml, `F${r}`, null);
+    outageXml = updateFormulaCellCache(outageXml, `F${r}`, null, werStyles.outageDurationXfId);
   }
   zip.file('xl/worksheets/sheet1.xml', outageXml);
 
@@ -812,13 +999,20 @@ export async function buildWerFromTemplate(params: {
     const dt = parseLocalIsoDate(row.isoDate);
     const val = parseFloat(unitKey === 'Unit 1' ? row.unit1Mwh : row.unit2Mwh) || 0;
 
+    genXml = setWorksheetCell(genXml!, `A${cr}`, {
+      kind: 'number',
+      value: idx + 1,
+      styleId: werStyles.genNoXfId,
+    });
     genXml = setWorksheetCell(genXml!, `B${cr}`, {
       kind: 'number',
       value: dateToExcelSerial(dt),
+      styleId: werStyles.genDateXfId,
     });
     genXml = setWorksheetCell(genXml!, `C${cr}`, {
       kind: 'number',
       value: val,
+      styleId: werStyles.genMwhXfId,
     });
   });
   zip.file('xl/worksheets/sheet4.xml', genXml);
@@ -947,10 +1141,11 @@ function resolveAnchorRowAndOffset(
     curZero += 1;
   }
 
-  // LibreOffice 7.4 can skip oneCellAnchor if colOff/rowOff === 0; clamp to >= 1270 EMU (0.1pt)
+  // LibreOffice 7.4 can skip oneCellAnchor if colOff/rowOff === 0; avoid exact 0 while preserving negative offsets
+  const rawRowOff = Math.round(remPt * 12700);
   return {
     rowZeroIdx: Math.max(0, curZero),
-    rowOffEmu: Math.max(1270, Math.round(remPt * 12700)),
+    rowOffEmu: rawRowOff === 0 ? 1270 : rawRowOff,
   };
 }
 
@@ -1082,7 +1277,8 @@ export async function prepareSerExcelForPdf(params: {
     const relYPt = sigPos.relY / scale;
     const cxEmu = Math.max(12700, Math.round((sigPos.ptW / scale) * 12700));
     const cyEmu = Math.max(12700, Math.round((sigPos.ptH / scale) * 12700));
-    const colOffEmu = Math.max(1270, Math.round(relXPt * 12700));
+    const rawColOffEmu = Math.round(relXPt * 12700);
+    const colOffEmu = rawColOffEmu === 0 ? 1270 : rawColOffEmu;
     const { rowZeroIdx, rowOffEmu } = resolveAnchorRowAndOffset(sheetXml, 31, relYPt);
 
     zip.file('xl/media/image_sig.png', sigBytes);
@@ -1153,17 +1349,18 @@ export async function prepareWerExcelForPdf(params: {
       '<col min="2" max="2" width="12"'
     );
     // Strip the dynamic array formula at A14 so LibreOffice won't evaluate _xlfn.SEQUENCE
-    sheet1Xml = setWorksheetCell(sheet1Xml, 'A14', {
-      kind: 'inlineStr',
-      value: '',
-      styleId: '31',
-    });
-    for (let i = 0; i < unitEventsCount; i++) {
-      sheet1Xml = setWorksheetCell(sheet1Xml, `A${14 + i}`, {
-        kind: 'number',
-        value: i + 1,
-        styleId: '31',
+    if (unitEventsCount === 0) {
+      sheet1Xml = setWorksheetCell(sheet1Xml, 'A14', {
+        kind: 'inlineStr',
+        value: '',
       });
+    } else {
+      for (let i = 0; i < unitEventsCount; i++) {
+        sheet1Xml = setWorksheetCell(sheet1Xml, `A${14 + i}`, {
+          kind: 'number',
+          value: i + 1,
+        });
+      }
     }
     zip.file('xl/worksheets/sheet1.xml', sheet1Xml);
   }
@@ -1171,17 +1368,18 @@ export async function prepareWerExcelForPdf(params: {
   // 2. Weekly Actual Generation (sheet4.xml): resolve _xlfn.SEQUENCE at A5..A11 and embed e-signature
   let sheet4Xml = await zip.file('xl/worksheets/sheet4.xml')?.async('string');
   if (sheet4Xml) {
-    sheet4Xml = setWorksheetCell(sheet4Xml, 'A5', {
-      kind: 'inlineStr',
-      value: '',
-      styleId: '8',
-    });
-    for (let i = 0; i < genRowCount; i++) {
-      sheet4Xml = setWorksheetCell(sheet4Xml, `A${5 + i}`, {
-        kind: 'number',
-        value: i + 1,
-        styleId: '8',
+    if (genRowCount === 0) {
+      sheet4Xml = setWorksheetCell(sheet4Xml, 'A5', {
+        kind: 'inlineStr',
+        value: '',
       });
+    } else {
+      for (let i = 0; i < genRowCount; i++) {
+        sheet4Xml = setWorksheetCell(sheet4Xml, `A${5 + i}`, {
+          kind: 'number',
+          value: i + 1,
+        });
+      }
     }
 
     const sigBytes = cleanSigDataUrl ? dataUrlToUint8Array(cleanSigDataUrl) : null;
@@ -1191,7 +1389,8 @@ export async function prepareWerExcelForPdf(params: {
       const relYPt = sigPos.relY / scale;
       const cxEmu = Math.max(12700, Math.round((sigPos.ptW / scale) * 12700));
       const cyEmu = Math.max(12700, Math.round((sigPos.ptH / scale) * 12700));
-      const colOffEmu = Math.max(1270, Math.round(relXPt * 12700));
+      const rawColOffEmu = Math.round(relXPt * 12700);
+      const colOffEmu = rawColOffEmu === 0 ? 1270 : rawColOffEmu;
       // Base anchor on Row 17 (0-indexed row 16) just above HERNANE M. BOCOL Jr.
       const { rowZeroIdx, rowOffEmu } = resolveAnchorRowAndOffset(sheet4Xml, 16, relYPt);
 

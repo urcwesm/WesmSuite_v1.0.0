@@ -1,6 +1,6 @@
 import { AppSettings, ThemeDefinition } from '../types/wesm';
 
-export const APP_DEFAULT_VERSION = '1.0.0';
+export const APP_DEFAULT_VERSION = '1.0.5';
 
 export const THEME_BANK: Record<string, ThemeDefinition> = {
   'Cyber Studio (Dark)': {
@@ -134,16 +134,16 @@ export const THEME_BANK: Record<string, ThemeDefinition> = {
 };
 
 export const LAYOUT_DESIGNS: { id: string; name: string; desc: string }[] = [
-  { id: 'layout_1', name: '01. PowerShell WinForms Classic', desc: 'Classic dark desktop suite layout matching the reference .ps1 app.' },
-  { id: 'layout_2', name: '02. Industrial Control Room', desc: 'High-contrast telemetry and operations room layout.' },
-  { id: 'layout_3', name: '03. Executive Management Deck', desc: 'Clean corporate presentation layout with crisp typography.' },
-  { id: 'layout_4', name: '04. Minimalist Data Grid', desc: 'High-density tabular layout optimized for rapid spreadsheet entry.' },
-  { id: 'layout_5', name: '05. Biomass Plant Operator', desc: 'Biomass Plant optimized multi-unit generation and outage monitoring layout.' },
-  { id: 'layout_6', name: '06. Dual-Column Split Workspace', desc: 'Side-by-side preview and generator execution layout.' },
-  { id: 'layout_7', name: '07. Expanded HUD Console', desc: 'Spacious metric monitoring and logsheet summary layout.' },
-  { id: 'layout_8', name: '08. Compact Operations Tray', desc: 'Space-saving streamlined layout for rapid batch generation.' },
-  { id: 'layout_9', name: '09. Modern Glassmorphic Suite', desc: 'Frosted acrylic translucent depth with glowing accents.' },
-  { id: 'layout_10', name: '10. High-Contrast Auditor', desc: 'Accessibility compliant high-visibility layout for regulatory audits.' },
+  { id: 'layout_1', name: '01. Classic Desktop Suite', desc: 'Left sidebar with 2x2 raised 3D module cards.' },
+  { id: 'layout_2', name: '02. Industrial Control Room', desc: 'Right telemetry sidebar with sharp stacked console rows.' },
+  { id: 'layout_3', name: '03. Executive Management Deck', desc: 'Clean top header, utility strip, and hairline editorial cards.' },
+  { id: 'layout_4', name: '04. Minimalist Data Grid', desc: 'Slim left icon rail and full-width structured table launcher.' },
+  { id: 'layout_5', name: '05. Biomass Plant Operator', desc: 'Left plant sidebar with 1+3 asymmetric hero & stack grid.' },
+  { id: 'layout_6', name: '06. Dual-Column Split Workspace', desc: '50/50 split with vertical launcher on left and monitor on right.' },
+  { id: 'layout_7', name: '07. Expanded Console Hub', desc: 'Top bar with 3-up utility row and 4-column card deck.' },
+  { id: 'layout_8', name: '08. Compact Operations Tray', desc: 'Streamlined top grid with bottom docked action tray.' },
+  { id: 'layout_9', name: '09. Modern Glassmorphic Suite', desc: 'Detached floating glass islands with subtle gradient depth.' },
+  { id: 'layout_10', name: '10. High-Contrast Auditor', desc: 'Bold masthead with thick-bordered numbered compliance ledger.' },
 ];
 
 export const CAUSE_CODES = [
@@ -188,7 +188,10 @@ export const DEFAULT_WER_CC =
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   themeName: 'Cyber Studio (Dark)',
   layoutDesignId: 'layout_1',
-  outputDirectory: 'C:\\Users\\Public\\Documents\\URC-WESM Reports v4.4_test',
+  outputDirectory: 'Desktop\\GENERATED FILES',
+  serScanDirectory: '',
+  sbFilePath: '',
+  sbFileName: '',
   layoutDensity: 'comfortable',
   cornerRadius: 'rounded',
   surfaceStyle: 'elevated',
@@ -198,15 +201,84 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   werCc: DEFAULT_WER_CC,
   serSigDataUrl: '',
   serSigName: '',
+  serSigFilePath: '',
   serSigPos: { relX: 4, relY: 12, ptW: 110, ptH: 36 },
+  serSigPos2: { relX: 4, relY: 12, ptW: 110, ptH: 36 },
   werSigDataUrl: '',
   werSigName: '',
+  werSigFilePath: '',
   werSigPos: { relX: 153, relY: -2, ptW: 110, ptH: 38 },
+  werSigPos2: { relX: 153, relY: -2, ptW: 110, ptH: 38 },
   todayResetOffset: 0,
   todayResetDate: new Date().toISOString().slice(0, 10),
+  showChecklistPanel: true,
+  showClockPanel: true,
+  showHistoryPanel: true,
+  showActivityPanel: true,
 };
 
 export const RELEASE_HISTORY = [
+  {
+    version: 'v1.0.5',
+    date: 'December 24, 2026',
+    title: 'Collapsible Sidebar, Panel Toggles, Persistence Fix & Option 4 Menu',
+    notes: [
+      'Persistent Desktop Storage Fix: Changed the embedded desktop server from a random port to a fixed local port (47820, with automatic retry/fallback) and flushed checklist updates immediately on click and before close—fixing Checklist, left panel state, settings, and report history resetting on every app restart. Daily checklist items still reset on a new calendar day, and Weekly Event Report resets each new Tuesday week.',
+      'Collapsible Left Panel (Classic Desktop Suite): Added a fixed 3-line Menu toggle button in the Main Dashboard header bar that smoothly slides the left panel (Reports Today, Live Clock, Report Checklist, Output Folder, Close Application, and Settings) open and closed with no X button in Classic Desktop Suite (layout_1). The app icon stays fixed inside the expanded left sidebar beside the brand title, and the open/collapsed state is remembered across restarts. Options 1–3 follow the same saved state—hiding their left panel and moving Back to Dashboard plus the module title into the top header when collapsed, while keeping the 3-line toggle button on the Main Dashboard only.',
+      'Dashboard Panel Alignment & Visibility Toggles: Aligned Recent Generated Reports and Session Activity Log in Classic Desktop Suite to the exact 2-column width and spacing of the report module cards above, and added a Dashboard Panels section in Settings with persistent toggles to show or hide Report Checklist, Live Clock, Recent Generated Reports, and Session Activity Log across all layouts.',
+      'Option 4 Collapsible Menu & Reset Default: Added a 3-line Menu button on the left beside Daily Nomination (outside the tabs and visible on both tabs) with no yellow dot indicator. RTD Dispatch Timer toggle, Compliance Graph, Firefox Setup, and Reset Default (resets Option 4 only) are accessible on both tabs, while the RTD Dispatch Timer panel displays only on Daily Nomination.',
+    ],
+  },
+  {
+    version: 'v1.0.4',
+    date: 'December 23, 2026',
+    title: 'Proportional Compliance Graph, Date Picker Fix & Settings Polish',
+    notes: [
+      'Proportional Compliance Graph Scaling: Adjusted Compliance Graph Y-axis scaling to match the generator\'s operating capacity (0–22 MW default with clean round MW ticks and a 6 MW minimum span in Auto Fit mode) so small MW variations appear realistic and proportionate.',
+      'Date Picker Icon Visibility Fix: Added theme-aware color-scheme and high-contrast calendar picker icon styling across all modules (Options 1–4) so date picker icons and popups stay clearly visible on both dark and light themes.',
+      'Settings 3D Bulging Button Animation: Matched Settings panel buttons to the Dashboard using 3D bulging bevels, shadows, active press feedback, and animated hover indicators.',
+      'Option 4 Persistence & Defaults: Persisted all Option 4 settings across reloads—including grids, active tab, RTD Dispatch Timer toggle, mode, sound, Compliance Graph Auto Fit, range, and auto-refresh. Defaulted RTD Timer to ON · Exact · Sound ON and Compliance Graph to Auto Fit OFF.',
+    ],
+  },
+  {
+    version: 'v1.0.3',
+    date: 'December 22, 2026',
+    title: '1-Click Firefox Setup, Flat XML Exports, Close App Button & RTD Sound Alerts',
+    notes: [
+      'Close Application Button & Rectangular Settings Options: Added a dedicated red "Close Application" button directly above Settings in the sidebar and navigation headers across all layouts to exit the app, and restyled the main Settings panel options into rectangular cards with smooth circular rounded edges.',
+      'Flat XML File Exports: Exported XML files now save directly as flat files inside "GENERATED FILES\\Generated XML" without creating extra nested folders per export.',
+      '1-Click Firefox Setup with Progress Bar: Replaced manual extension-loading steps with a single 1-Click Firefox Setup button and a clean live progress bar (automatically loads the bridge, closes the temporary Firefox tab, and returns focus to the app without popping up File Explorer or showing technical steps).',
+      'Live Firefox Connection Indicators: The Firefox Setup button now turns green and reads "Firefox Connected" (or amber if the MPI tab is not open yet), paired with live green / amber / red status dots in the status bar and setup dialog. Clicking "Connected — Refresh Status" checks connection silently without reopening Firefox.',
+      'RTD Dispatch Timer Notification Sound: Added a saved Sound On / Muted toggle and a dedicated Bell test button beside +3 Intv / Exact using a louder built-in WAV chime with an awaited Web Audio fallback, gesture unlocking, and desktop autoplay support.',
+      'Compliance Tab Auto-Switch Fix: Fixed the local bridge server dropping the switch-to-Compliance command, selected Date, Market End Time, and switching diagnostics between the app and Firefox so automatic tab switching works reliably end-to-end.',
+      'Option 4 Grid & Compliance Table Polish: Added click-and-drag cell selection with Ctrl+C / Cmd+C copying, switched grid cell numbers to crisp open-zero tabular numerals so 0 no longer looks like 8, removed the Compliance Graph button from Day-Ahead Nomination, and removed the Non-Compliance and Probation columns from the Compliance Graph table.',
+    ],
+  },
+  {
+    version: 'v1.0.2',
+    date: 'December 21, 2026',
+    title: 'Nomination Updater, RTD Dispatch Timer & 10 Unique Theme Layouts',
+    notes: [
+      'Option 4 Renamed & Simple RTD Dispatch Timer: Renamed Option 4 to Nomination Updater, enlarged the Compressed Schedule Blocks panel, and added an always-active RTD Dispatch Timer on Daily Nomination showing the exact increase/decrease time, countdown, a +3 Intv vs Exact timing toggle, idle state, and clean export-change alert popups.',
+      'Firefox MPI Auto-Tab, Upload Bid & Live Compliance Graph: Upgraded the Firefox bridge (v1.9.11) with reliable native tab switching so Upload File jumps to Bid/Offer (stopping safely before Submit) and Compliance Graph jumps to Compliance and keeps it there (zero hidden iframes, zero background fetches, zero popups, preferring real - MPI - tabs and dedicated open views).',
+      '10 Unique Dashboard & Option Layouts: Redesigned all 10 Layout Designs across both the Dashboard and Options 1–4 with distinct navigation shells, buttons, cards, and inputs while keeping original module labels and preview cards.',
+      'UI Layout, Hover & Icon Fixes: Eliminated overlapping/clipped textboxes and buttons across all 10 layouts, restored the 3D button hover lift-and-enlarge animation, and enlarged button icons across Dashboard cards and Settings.',
+      'Maximize Fullscreen & Click-Drag Resize: Added a Maximize/Restore button that fills the screen and proportionally stretches the entire interface, enabled click-and-drag window resizing from edges or the bottom-right corner grip, and upgraded the Firefox MPI Bridge with automatic tab re-injection and stall recovery.',
+      'Larger EXE Icon, Taskbar Pinning & WER Folder Naming: Updated the app emblem to fill the icon canvas cleanly with a multi-resolution Windows .ico (16x16 to 256x256), embedded the icon and URC-WESM Suite metadata directly into both the portable wrapper and inner desktop executable so pinning to the Windows Taskbar keeps the URC icon, and changed the Weekly Event Report output folder name to "WEEK <Week No.>".',
+    ],
+  },
+  {
+    version: 'v1.0.1',
+    date: 'December 20, 2026',
+    title: 'UI Polish, Smart Saving & PDF Improvements',
+    notes: [
+      'Cleaner Dashboard & Settings: Redesigned Settings into a compact 2x2 circular 3D icon menu, removed the Allow Update Prompts toggle and duplicate Settings red dot, removed "OPTION" labels and numbers from dashboard cards, removed Save buttons from Recent Generated Reports, and removed the URC header banner in History.',
+      'Sidebar & Notifications: Added Live 24-Hr Clock & WER Week, daily/weekly Report Checklist (Dayahead Nomination, DCS/OCC Submission, and Tuesdays-only WER), Active Output Folder display, and a Notification Bell beside Minimize linking to Updates.',
+      'Smart Output & Folder Duplicates: Defaulted output to Desktop\\GENERATED FILES, remembered folders/files/e-Signatures across sessions, and added folder-level duplicate handling with Rename Folder (creates a separate folder) or Overwrite Folder.',
+      'Smoother PDF Workflow & Fixes: Replaced Excel\'s "Publishing..." popup with an animated loading progress overlay, added a post-generation PDF preview prompt (View or Skip, with multi-PDF tabs), used client-side sheet previews, prevented GitHub rate-limit errors, and fixed the "a.toHex is not a function" PDF error.',
+      'Option 4 PS1 Parity (Desktop .exe): Added 1-click Firefox calibration, Working - MPI - Upload File attach (stopping safely before Submit), Registry Option4TemplateRaw macro Export XML to Generated XML, and 19.7 MW limits.',
+    ],
+  },
   {
     version: 'v1.0.0',
     date: 'December 19, 2026',
@@ -216,7 +288,7 @@ export const RELEASE_HISTORY = [
       'Implemented template-accurate SER and WER Excel & A4 PDF export directly from the official workbooks with transparent e-Signature placement, embedded logos, and adaptive cell text fitting.',
       'Updated Option 2 email spacing and added Outlook Web Compose (mailtouri) pre-fill for TO, CC, Subject, and Body with automatic staging of all 4 SER/WER attachments to the Downloads tray.',
       'Built the compact Option 4 24x12 5-minute interval grid with Excel Ctrl+V multi-cell paste, Daily & Day-Ahead tabs, block compression, and NMMS Forecast XML export.',
-      'Added 10 Layout Designs, 8 Color Themes, Output Folder direct export, and GitHub Releases update detection (urcwesm/wesm-suite) with a Settings red update indicator and manual Allow Update approval.',
+      'Added 10 Layout Designs, 8 Color Themes, Output Folder direct export, and GitHub Releases update detection (urcwesm/WesmSuite_v1.0.0) with a Settings red update indicator and manual Allow Update approval.',
     ],
   },
 ];

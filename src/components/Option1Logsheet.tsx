@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, ArrowLeft, Calendar, CheckCircle2, Download, FileSpreadsheet } from 'lucide-react';
+import { AlertTriangle, Calendar, CheckCircle2, Download, FileSpreadsheet } from 'lucide-react';
 import { GeneratedReportRecord } from '../types/wesm';
 import {
   formatLongDate,
@@ -13,9 +13,13 @@ import {
   triggerBlobDownload,
 } from '../utils/wesmGenerators';
 import { exportFilesToOutputFolder } from '../utils/outputDirectory';
+import { getOptionLayoutStyle } from '../utils/optionLayoutStyle';
+import { getLayoutProfile } from './DashboardLayouts';
+import { GenerationProgressOverlay } from './GenerationProgressOverlay';
+import { OptionShell } from './OptionShell';
 
 interface Option1LogsheetProps {
-  existingNames: string[];
+  layoutId?: string;
   outputDirectory: string;
   onBack: () => void;
   windowControls?: React.ReactNode;
@@ -24,23 +28,24 @@ interface Option1LogsheetProps {
 }
 
 export const Option1Logsheet: React.FC<Option1LogsheetProps> = ({
-  existingNames,
+  layoutId = 'layout_1',
   outputDirectory,
   onBack,
   windowControls,
   onRecordGenerated,
   onLog,
 }) => {
+  const optStyle = useMemo(() => getOptionLayoutStyle(layoutId), [layoutId]);
+  const ModuleIcon = useMemo(() => {
+    const prof = getLayoutProfile(layoutId);
+    return prof.modules.find((m) => m.id === 'logsheet')?.icon || FileSpreadsheet;
+  }, [layoutId]);
   const today = getTodayIso();
   const [startDate, setStartDate] = useState(today);
   const [endDate, setEndDate] = useState(today);
   const [customName, setCustomName] = useState('');
   const [error, setError] = useState('');
   const [generating, setGenerating] = useState(false);
-  const [duplicatePrompt, setDuplicatePrompt] = useState<{
-    fileName: string;
-    altName: string;
-  } | null>(null);
   const [lastOutput, setLastOutput] = useState<{
     payload: GeneratedFilePayload;
     sheetCount: number;
@@ -71,7 +76,7 @@ export const Option1Logsheet: React.FC<Option1LogsheetProps> = ({
     return { valid: true, days: diffDays, fileName, sheets };
   }, [startDate, endDate, customName]);
 
-  const executeGeneration = async (overrideName?: string) => {
+  const executeGeneration = async () => {
     setError('');
     const d1 = parseLocalIsoDate(startDate);
     const d2 = parseLocalIsoDate(endDate);
@@ -82,36 +87,42 @@ export const Option1Logsheet: React.FC<Option1LogsheetProps> = ({
 
     setGenerating(true);
     try {
-      const nameToUse = overrideName ?? customName;
-      const result = await generateLogsheetWorkbook(startDate, endDate, nameToUse);
+      const result = await generateLogsheetWorkbook(startDate, endDate, customName);
       const exportRes = await exportFilesToOutputFolder({
         files: [result.payload],
         subfolderSegments: ['Generated WESM Logsheet'],
         configuredPath: outputDirectory,
       });
+      if (exportRes.cancelled) {
+        onLog(`Save cancelled for '${result.payload.fileName}' — existing file kept unchanged`, 'warn');
+        return;
+      }
+
+      const finalName = exportRes.savedFileNames[0] || result.payload.fileName;
+      const finalPayload: GeneratedFilePayload = { ...result.payload, fileName: finalName };
       setLastOutput({
         ...result,
+        payload: finalPayload,
         savedFolderLabel: exportRes.savedToFolder
           ? `Saved to Output Folder: ${exportRes.folderDisplay}`
           : 'Downloaded to browser Downloads (link an Output Folder in Settings for direct save)',
       });
 
       onRecordGenerated({
-        id: `${Date.now()}_${result.payload.fileName}`,
+        id: `${Date.now()}_${finalName}`,
         module: 'Logsheet',
-        fileName: result.payload.fileName,
+        fileName: finalName,
         fileType: 'xlsx',
         timestamp: new Date().toISOString(),
-        sizeLabel: result.payload.sizeLabel,
-        dataBase64: result.payload.base64,
+        sizeLabel: finalPayload.sizeLabel,
+        dataBase64: finalPayload.base64,
       });
       onLog(
         exportRes.savedToFolder
-          ? `Saved WESM Logsheet '${result.payload.fileName}' to '${exportRes.folderDisplay}' (${result.sheetCount} sheets)`
-          : `Generated WESM Logsheet '${result.payload.fileName}' (${result.sheetCount} sheets)`,
+          ? `Saved WESM Logsheet '${finalName}' to '${exportRes.folderDisplay}' (${result.sheetCount} sheets)`
+          : `Generated WESM Logsheet '${finalName}' (${result.sheetCount} sheets)`,
         'success'
       );
-      setDuplicatePrompt(null);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to generate WESM Logsheet';
       setError(msg);
@@ -127,199 +138,210 @@ export const Option1Logsheet: React.FC<Option1LogsheetProps> = ({
       setError('End Date cannot be earlier than Start Date.');
       return;
     }
-    if (existingNames.includes(previewInfo.fileName)) {
-      const base = previewInfo.fileName.replace(/\.xlsx$/i, '');
-      let n = 1;
-      while (existingNames.includes(`${base} (${n}).xlsx`)) n++;
-      setDuplicatePrompt({
-        fileName: previewInfo.fileName,
-        altName: `${base} (${n}).xlsx`,
-      });
-      return;
-    }
     executeGeneration();
   };
 
-  return (
-    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden animate-fade-in">
-      <div
-        className="app-drag-region flex shrink-0 items-center justify-between gap-3 border-b px-4 py-2.5 shadow-sm select-none"
-        style={{ backgroundColor: 'var(--theme-card)', borderColor: 'var(--theme-border)' }}
-      >
-        <div className="app-no-drag flex items-center gap-3 min-w-0">
-          <button
-            type="button"
-            onClick={onBack}
-            className="btn-3d inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-red-500 whitespace-nowrap shrink-0"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            Back to Dashboard
-          </button>
-          <span className="font-display truncate text-base font-extrabold tracking-tight">
-            01. WESM Daily Logsheet
+  const borderColor = optStyle.isHighContrast ? 'var(--theme-text)' : 'var(--theme-border)';
+  const cardBg = optStyle.isGlass
+    ? 'color-mix(in srgb, var(--theme-card) 82%, transparent)'
+    : 'var(--theme-card)';
+
+  const asideMeta = (
+    <div className={optStyle.isLeftSidebar || optStyle.isRightSidebar ? 'space-y-1.5' : 'flex flex-wrap items-center gap-x-4 gap-y-1'}>
+      <div className="font-mono-tabular font-bold" style={{ color: 'var(--theme-glow)' }}>
+        {previewInfo.valid ? `${previewInfo.days} day tab(s)` : 'Invalid range'}
+      </div>
+      <div className="truncate max-w-[200px]" title={previewInfo.fileName}>
+        {previewInfo.fileName}
+      </div>
+      <div>Format: Excel (.xlsx)</div>
+    </div>
+  );
+
+  const formFields = (
+    <div
+      className={
+        optStyle.isSplit
+          ? 'space-y-4'
+          : optStyle.isAsymmetric
+            ? 'grid gap-4 md:grid-cols-2'
+            : 'grid gap-5 md:grid-cols-3'
+      }
+    >
+      <div className="min-w-0">
+        <label className="mb-1.5 flex items-center gap-1.5 text-xs font-bold" style={{ color: 'var(--theme-sub)' }}>
+          <Calendar className="h-3.5 w-3.5 shrink-0" />
+          Start Date
+        </label>
+        <input
+          type="date"
+          value={startDate}
+          onChange={(e) => setStartDate(e.target.value)}
+          className={`w-full min-w-0 ${optStyle.inputClass} px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-sky-500/40`}
+          style={{
+            backgroundColor: 'var(--theme-input)',
+            borderColor,
+            color: 'var(--theme-text)',
+          }}
+        />
+      </div>
+
+      <div className="min-w-0">
+        <label className="mb-1.5 flex items-center gap-1.5 text-xs font-bold" style={{ color: 'var(--theme-sub)' }}>
+          <Calendar className="h-3.5 w-3.5 shrink-0" />
+          End Date
+        </label>
+        <input
+          type="date"
+          value={endDate}
+          onChange={(e) => setEndDate(e.target.value)}
+          className={`w-full min-w-0 ${optStyle.inputClass} px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-sky-500/40`}
+          style={{
+            backgroundColor: 'var(--theme-input)',
+            borderColor,
+            color: 'var(--theme-text)',
+          }}
+        />
+      </div>
+
+      <div className={`min-w-0 ${optStyle.isAsymmetric ? 'md:col-span-2' : ''}`}>
+        <label className="mb-1.5 block text-xs font-bold" style={{ color: 'var(--theme-sub)' }}>
+          Custom File Name (Optional)
+        </label>
+        <input
+          type="text"
+          value={customName}
+          onChange={(e) => setCustomName(e.target.value)}
+          placeholder={previewInfo.fileName.replace(/\.xlsx$/, '')}
+          className={`w-full min-w-0 ${optStyle.inputClass} px-3.5 py-2.5 text-sm outline-none focus:ring-2 focus:ring-sky-500/40`}
+          style={{
+            backgroundColor: 'var(--theme-input)',
+            borderColor,
+            color: 'var(--theme-text)',
+          }}
+        />
+      </div>
+    </div>
+  );
+
+  const previewAndAction = (
+    <div
+      className={`flex min-w-0 ${
+        optStyle.isSplit || optStyle.isAsymmetric
+          ? 'h-full flex-col justify-between gap-4'
+          : 'mt-5 flex-wrap items-center justify-between gap-4'
+      } ${optStyle.subPanelClass} px-4 py-3.5`}
+      style={{ backgroundColor: 'var(--theme-panel)', borderColor }}
+    >
+      <div className="min-w-0 space-y-1 text-xs">
+        <div className="font-bold">
+          Target Workbook:{' '}
+          <span className="font-mono-tabular break-all" style={{ color: 'var(--theme-glow)' }}>
+            {previewInfo.fileName}
           </span>
         </div>
-        {windowControls}
-      </div>
-
-      <div className="mx-auto w-full max-w-5xl flex-1 space-y-5 overflow-y-auto p-5">
-        <div
-          className="rounded-3xl border p-6 shadow-xl"
-          style={{ backgroundColor: 'var(--theme-card)', borderColor: 'var(--theme-border)' }}
-        >
-        <div className="grid gap-5 md:grid-cols-3">
-          <div>
-            <label className="mb-1.5 flex items-center gap-1.5 text-xs font-bold" style={{ color: 'var(--theme-sub)' }}>
-              <Calendar className="h-3.5 w-3.5" />
-              Start Date
-            </label>
-            <input
-              type="date"
-              value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
-              className="w-full rounded-2xl border px-3.5 py-2.5 text-sm shadow-inner outline-none focus:ring-2 focus:ring-sky-500/40"
-              style={{
-                backgroundColor: 'var(--theme-input)',
-                borderColor: 'var(--theme-border)',
-                color: 'var(--theme-text)',
-              }}
-            />
-          </div>
-
-          <div>
-            <label className="mb-1.5 flex items-center gap-1.5 text-xs font-bold" style={{ color: 'var(--theme-sub)' }}>
-              <Calendar className="h-3.5 w-3.5" />
-              End Date
-            </label>
-            <input
-              type="date"
-              value={endDate}
-              onChange={(e) => setEndDate(e.target.value)}
-              className="w-full rounded-2xl border px-3.5 py-2.5 text-sm shadow-inner outline-none focus:ring-2 focus:ring-sky-500/40"
-              style={{
-                backgroundColor: 'var(--theme-input)',
-                borderColor: 'var(--theme-border)',
-                color: 'var(--theme-text)',
-              }}
-            />
-          </div>
-
-          <div>
-            <label className="mb-1.5 block text-xs font-bold" style={{ color: 'var(--theme-sub)' }}>
-              Custom File Name (Optional)
-            </label>
-            <input
-              type="text"
-              value={customName}
-              onChange={(e) => setCustomName(e.target.value)}
-              placeholder={previewInfo.fileName.replace(/\.xlsx$/, '')}
-              className="w-full rounded-2xl border px-3.5 py-2.5 text-sm shadow-inner outline-none focus:ring-2 focus:ring-sky-500/40"
-              style={{
-                backgroundColor: 'var(--theme-input)',
-                borderColor: 'var(--theme-border)',
-                color: 'var(--theme-text)',
-              }}
-            />
-          </div>
-        </div>
-
-        {error && (
-          <div className="mt-4 flex items-center gap-2 rounded-2xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-xs font-semibold text-red-400">
-            <AlertTriangle className="h-4 w-4 shrink-0" />
-            {error}
-          </div>
-        )}
-
-        <div
-          className="mt-5 flex flex-wrap items-center justify-between gap-4 rounded-2xl border px-4 py-3.5 shadow-inner"
-          style={{ backgroundColor: 'var(--theme-panel)', borderColor: 'var(--theme-border)' }}
-        >
-          <div className="space-y-0.5 text-xs">
-            <div className="font-bold">
-              Target Workbook: <span className="font-mono-tabular" style={{ color: 'var(--theme-glow)' }}>{previewInfo.fileName}</span>
-            </div>
-            <div style={{ color: 'var(--theme-sub)' }}>
-              {previewInfo.valid
-                ? `${previewInfo.days} daily worksheet tab(s): ${previewInfo.sheets.slice(0, 3).join(', ')}${
-                    previewInfo.days > 3 ? ` … +${previewInfo.days - 3} more` : ''
-                  }`
-                : 'Adjust Start and End Date to preview tabs.'}
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={handleGenerateClick}
-            disabled={generating}
-            className="btn-3d inline-flex items-center gap-2 rounded-2xl px-5 py-2.5 text-xs font-bold text-white whitespace-nowrap shrink-0 disabled:opacity-50 disabled:pointer-events-none"
-            style={{ backgroundColor: 'var(--theme-acc1)' }}
-          >
-            <FileSpreadsheet className="h-4 w-4" />
-            {generating ? 'Generating Logsheet...' : 'Generate Logsheet (.xlsx)'}
-          </button>
+        <div style={{ color: 'var(--theme-sub)' }}>
+          {previewInfo.valid
+            ? `${previewInfo.days} daily worksheet tab(s): ${previewInfo.sheets.slice(0, 3).join(', ')}${
+                previewInfo.days > 3 ? ` … +${previewInfo.days - 3} more` : ''
+              }`
+            : 'Adjust Start and End Date to preview tabs.'}
         </div>
       </div>
 
-      {duplicatePrompt && (
-        <div
-          className="rounded-3xl border border-amber-500/50 p-6 shadow-xl animate-fade-in"
-          style={{ backgroundColor: 'var(--theme-card)' }}
-        >
-          <div className="flex items-start gap-3">
-            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
-            <div className="flex-1 space-y-3">
-              <div>
-                <h4 className="font-display text-sm font-bold text-amber-400">
-                  Duplicate Item Detected
-                </h4>
-                <p className="mt-1 text-xs" style={{ color: 'var(--theme-sub)' }}>
-                  <strong style={{ color: 'var(--theme-text)' }}>{duplicatePrompt.fileName}</strong> was already generated in your history. Choose how to proceed:
-                </p>
+      <button
+        type="button"
+        onClick={handleGenerateClick}
+        disabled={generating}
+        className={`${optStyle.btnClass} inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold text-white whitespace-nowrap shrink-0 disabled:opacity-50 disabled:pointer-events-none ${
+          optStyle.isSplit || optStyle.isAsymmetric ? 'w-full' : ''
+        }`}
+        style={{ backgroundColor: 'var(--theme-acc1)' }}
+      >
+        <ModuleIcon className="h-4 w-4 shrink-0" />
+        {generating ? 'Generating Logsheet...' : 'Generate Logsheet (.xlsx)'}
+      </button>
+    </div>
+  );
+
+  return (
+    <OptionShell
+      layoutId={layoutId}
+      accentColor="var(--theme-acc1)"
+      title="WESM Daily Logsheet"
+      moduleTag="Daily"
+      moduleIcon={ModuleIcon}
+      windowControls={windowControls}
+      onBack={onBack}
+      asideMeta={asideMeta}
+    >
+      {optStyle.isSplit ? (
+        <div className="grid gap-5 lg:grid-cols-2 items-stretch">
+          <div className={optStyle.cardClass} style={{ backgroundColor: cardBg, borderColor }}>
+            <h3 className="mb-4 font-display text-sm font-bold">Date Range & File Naming</h3>
+            {formFields}
+            {error && (
+              <div className={`mt-4 flex items-center gap-2 ${optStyle.subPanelClass} border-red-500/40 bg-red-500/10 px-4 py-3 text-xs font-semibold text-red-400`}>
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                {error}
               </div>
-              <div className="flex flex-wrap gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => executeGeneration(duplicatePrompt.altName)}
-                  className="btn-3d rounded-2xl px-4 py-2 text-xs font-bold text-white"
-                  style={{ backgroundColor: 'var(--theme-acc2)' }}
-                >
-                  Auto-Rename ({duplicatePrompt.altName})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => executeGeneration()}
-                  className="btn-3d rounded-2xl bg-amber-600 px-4 py-2 text-xs font-bold text-white"
-                >
-                  Overwrite / Re-Generate
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDuplicatePrompt(null)}
-                  className="btn-3d rounded-2xl border px-4 py-2 text-xs font-bold"
-                  style={{ backgroundColor: 'var(--theme-input)', borderColor: 'var(--theme-border)' }}
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
+            )}
           </div>
+          <div className={optStyle.cardClass} style={{ backgroundColor: cardBg, borderColor }}>
+            <h3 className="mb-4 font-display text-sm font-bold">Workbook Preview & Export</h3>
+            {previewAndAction}
+          </div>
+        </div>
+      ) : optStyle.isAsymmetric ? (
+        <div className="grid gap-4 lg:grid-cols-12 items-stretch">
+          <div className={`lg:col-span-7 ${optStyle.cardClass}`} style={{ backgroundColor: cardBg, borderColor }}>
+            {formFields}
+            {error && (
+              <div className={`mt-4 flex items-center gap-2 ${optStyle.subPanelClass} border-red-500/40 bg-red-500/10 px-4 py-3 text-xs font-semibold text-red-400`}>
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                {error}
+              </div>
+            )}
+          </div>
+          <div className={`lg:col-span-5 ${optStyle.cardClass}`} style={{ backgroundColor: cardBg, borderColor }}>
+            {previewAndAction}
+          </div>
+        </div>
+      ) : (
+        <div className={optStyle.cardClass} style={{ backgroundColor: cardBg, borderColor }}>
+          {optStyle.isHighContrast && (
+            <div className="mb-4 flex items-center justify-between border-b-2 pb-2" style={{ borderColor }}>
+              <span className="font-display text-xs font-black uppercase tracking-wider">01. Workbook Parameters</span>
+              <span className="font-mono-tabular text-[11px] font-bold" style={{ color: 'var(--theme-sub)' }}>
+                Excel (.xlsx)
+              </span>
+            </div>
+          )}
+          {formFields}
+          {error && (
+            <div className={`mt-4 flex items-center gap-2 ${optStyle.subPanelClass} border-red-500/40 bg-red-500/10 px-4 py-3 text-xs font-semibold text-red-400`}>
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              {error}
+            </div>
+          )}
+          {previewAndAction}
         </div>
       )}
 
       {lastOutput && (
         <div
-          className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border p-5 shadow-xl animate-fade-in"
-          style={{ backgroundColor: 'var(--theme-card)', borderColor: 'var(--theme-border)' }}
+          className={`flex flex-wrap items-center justify-between gap-4 ${optStyle.cardClass} animate-fade-in`}
+          style={{ backgroundColor: cardBg, borderColor }}
         >
-          <div className="flex items-center gap-3">
-            <CheckCircle2 className="h-5 w-5 text-emerald-400 shrink-0" />
-            <div>
-              <div className="text-sm font-bold">{lastOutput.payload.fileName}</div>
+          <div className="flex min-w-0 flex-1 items-center gap-3">
+            <CheckCircle2 className="h-5 w-5 text-emerald-500 shrink-0" />
+            <div className="min-w-0">
+              <div className="truncate text-sm font-bold">{lastOutput.payload.fileName}</div>
               <div className="text-xs font-mono-tabular" style={{ color: 'var(--theme-sub)' }}>
                 {lastOutput.sheetCount} sheets · {lastOutput.payload.sizeLabel}
               </div>
               {lastOutput.savedFolderLabel && (
-                <div className="text-[11px] font-semibold text-emerald-400">
+                <div className="text-[11px] font-semibold text-emerald-500 dark:text-emerald-400">
                   {lastOutput.savedFolderLabel}
                 </div>
               )}
@@ -328,15 +350,21 @@ export const Option1Logsheet: React.FC<Option1LogsheetProps> = ({
           <button
             type="button"
             onClick={() => triggerBlobDownload(lastOutput.payload.blob, lastOutput.payload.fileName)}
-            className="btn-3d inline-flex items-center gap-1.5 rounded-2xl border px-4 py-2 text-xs font-bold hover:bg-white/5"
-            style={{ backgroundColor: 'var(--theme-input)', borderColor: 'var(--theme-border)' }}
+            className={`${optStyle.btnClass} inline-flex items-center gap-1.5 border px-4 py-2 text-xs font-bold hover:bg-white/5 whitespace-nowrap shrink-0`}
+            style={{ backgroundColor: 'var(--theme-input)', borderColor }}
           >
             <Download className="h-3.5 w-3.5" />
             Download Again
           </button>
         </div>
       )}
-      </div>
-    </div>
+
+      <GenerationProgressOverlay
+        isOpen={generating}
+        title="Generating WESM Logsheet"
+        stage="Building daily worksheet tabs and saving workbook..."
+        accentColor="var(--theme-acc1)"
+      />
+    </OptionShell>
   );
 };

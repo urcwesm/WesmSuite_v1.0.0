@@ -1,8 +1,8 @@
 {
   "name": "urc-wesm-suite-desktop",
   "productName": "URC-WESM Suite",
-  "version": "1.0.0",
-  "description": "URC-WESM Suite v1.0.0 Standalone Desktop Application",
+  "version": "1.0.5",
+  "description": "URC-WESM Suite v1.0.5 Standalone Desktop Application",
   "main": "main.cjs",
   "author": "URC KBFPP WESM Operations",
   "scripts": {
@@ -11,14 +11,18 @@
   "dependencies": {},
   "devDependencies": {
     "electron": "^33.2.0",
-    "electron-builder": "^25.1.8"
+    "electron-builder": "^25.1.8",
+    "resedit": "^3.1.1"
   },
   "build": {
     "appId": "com.urc.wesm.suite.v100",
     "productName": "URC-WESM Suite",
+    "icon": "icon.ico",
+    "afterPack": "./afterPack.cjs",
     "compression": "store",
     "npmRebuild": false,
     "buildDependenciesFromSource": false,
+    "forceCodeSigning": false,
     "directories": {
       "output": "dist-exe"
     },
@@ -26,12 +30,15 @@
     "files": [
       "main.cjs",
       "preload.cjs",
+      "option4Helper.cjs",
+      "icon.ico",
       "icon.png",
       "app-dist/**/*",
       "app-server/**/*",
       "!app-dist/assets/aistudio/**/*"
     ],
     "win": {
+      "icon": "icon.ico",
       "target": [
         {
           "target": "portable",
@@ -44,7 +51,7 @@
     },
     "portable": {
       "artifactName": "URC-WESM-Suite.exe",
-      "unpackDirName": "URC-WESM-Suite-v1.0.0"
+      "unpackDirName": "URC-WESM-Suite-v1.0.5"
     }
   }
 }

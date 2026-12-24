@@ -1,0 +1,36 @@
+{
+  "manifest_version": 2,
+  "name": "URC-WESM Firefox MPI Bridge",
+  "version": "1.9.11",
+  "description": "Mouse-proof local bridge that attaches Option 4 NMMS XML files and streams Compliance tab metrics (Interval End, Market DOT, Actual Output, Probable Breach Flag, Non-Compliance, Probation) from Firefox.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "wesm-mpi-bridge@urc.local",
+      "strict_min_version": "109.0"
+    }
+  },
+  "permissions": [
+    "tabs",
+    "storage",
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": ["background.js"],
+    "persistent": true
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle",
+      "all_frames": true,
+      "match_about_blank": true
+    }
+  ],
+  "browser_action": {
+    "default_title": "URC-WESM MPI Bridge",
+    "default_popup": "popup.html"
+  }
+}

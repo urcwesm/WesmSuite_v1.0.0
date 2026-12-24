@@ -1,17 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity,
-  AlertTriangle,
-  ArrowRight,
   ArrowUpCircle,
-  BarChart3,
-  Download,
-  FileSpreadsheet,
+  Bell,
+  Maximize2,
+  Minimize2,
   Minus,
-  RotateCcw,
-  Settings,
-  Trash2,
-  UploadCloud,
   X,
 } from 'lucide-react';
 
@@ -20,29 +13,183 @@ declare global {
     desktopAPI?: {
       isDesktop: boolean;
       minimize: () => void;
+      toggleMaximize?: () => Promise<{ isMaximized: boolean; isFullScreen: boolean }>;
+      getWindowState?: () => Promise<{ isMaximized: boolean; isFullScreen: boolean }>;
+      onWindowStateChange?: (
+        callback: (state: { isMaximized: boolean; isFullScreen: boolean }) => void
+      ) => () => void;
+      startWindowDrag?: () => void;
+      endWindowDrag?: () => void;
+      startDragResize?: (payload?: { edge?: 'right' | 'bottom' | 'corner' }) => void;
+      moveDragResize?: () => void;
+      endDragResize?: () => void;
       close: () => void;
       getDefaultOutputFolder?: () => Promise<string>;
-      selectOutputFolder?: () => Promise<{ path?: string; cancelled?: boolean }>;
+      selectOutputFolder?: (payload?: { initialPath?: string }) => Promise<{ path?: string; cancelled?: boolean }>;
       openFolder?: (folderPath: string) => Promise<{ ok: boolean; error?: string }>;
+      checkExistingFiles?: (payload: {
+        baseDir: string;
+        subfolderSegments: string[];
+        fileNames: string[];
+      }) => Promise<{ ok: boolean; targetDir?: string; existingFiles?: string[]; allFiles?: string[]; siblingDirs?: string[]; error?: string }>;
       saveFilesToFolder?: (payload: {
         baseDir: string;
         subfolderSegments: string[];
         files: { fileName: string; base64: string }[];
-      }) => Promise<{ ok: boolean; savedDir?: string; fileCount?: number; error?: string }>;
+      }) => Promise<{ ok: boolean; savedDir?: string; fileCount?: number; savedPaths?: string[]; error?: string }>;
+      selectFile?: (payload?: {
+        title?: string;
+        initialPath?: string;
+        filters?: { name: string; extensions: string[] }[];
+        asDataUrl?: boolean;
+      }) => Promise<{
+        cancelled?: boolean;
+        filePath?: string;
+        fileName?: string;
+        base64?: string;
+        dataUrl?: string;
+        error?: string;
+      }>;
+      readFile?: (payload: { filePath: string }) => Promise<{
+        ok: boolean;
+        filePath?: string;
+        fileName?: string;
+        base64?: string;
+        error?: string;
+      }>;
+      selectSerFolder?: (payload?: {
+        initialPath?: string;
+        reqMonth?: string;
+        reqDateLabel?: string;
+      }) => Promise<{ cancelled?: boolean; folderPath?: string; folderName?: string; childDirNames?: string[]; error?: string }>;
+      scanSerFolder?: (payload: {
+        folderPath: string;
+        compactDates: string[];
+        daySpecs?: {
+          monthFull: string;
+          monthShort: string;
+          dateTokens: string[];
+        }[];
+      }) => Promise<{
+        ok: boolean;
+        folderPath?: string;
+        folderName?: string;
+        files?: { name: string; relativePath: string; base64: string }[];
+        error?: string;
+      }>;
+      getExecutableInfo?: () => Promise<DesktopExecutableInfo>;
+      applyUpdate?: (payload: {
+        owner: string;
+        repo: string;
+        tagName: string;
+        downloadUrl?: string;
+        assetName?: string;
+      }) => Promise<{ ok: boolean; relaunching?: boolean; error?: string }>;
+      opt4GetStatus?: () => Promise<{
+        ok: boolean;
+        isWindows: boolean;
+        calibration: {
+          IconOffX: number;
+          IconOffY: number;
+          BrowseOffX: number;
+          BrowseOffY: number;
+          CenterOffX: number;
+          CenterOffY: number;
+          HasCenter?: boolean;
+          filePath?: string;
+        } | null;
+        templateAvailable: boolean;
+        templateSource: 'file' | 'registry' | 'none';
+        firefoxOpen: boolean;
+        error?: string;
+      }>;
+      opt4CheckReady?: () => Promise<{
+        ok: boolean;
+        code?: string;
+        title?: string;
+        message?: string;
+      }>;
+      prepareFirefoxExtension?: (payload?: { reveal?: boolean }) => Promise<{
+        ok: boolean;
+        folderPath?: string;
+        manifestPath?: string;
+        fileCount?: number;
+        version?: string;
+        error?: string;
+      }>;
+      openFirefoxDebugging?: () => Promise<{
+        ok: boolean;
+        launched?: boolean;
+        debugUrl?: string;
+      }>;
+      quickSetupFirefoxExtension?: () => Promise<{
+        ok: boolean;
+        folderPath?: string;
+        manifestPath?: string;
+        fileCount?: number;
+        version?: string;
+        firefoxLaunched?: boolean;
+        autoLoadStatus?: string;
+        debugUrl?: string;
+        error?: string;
+      }>;
+      onFirefoxSetupProgress?: (
+        callback: (data: { percent: number; label: string }) => void
+      ) => () => void;
+      opt4Calibrate?: () => Promise<{
+        ok: boolean;
+        cancelled?: boolean;
+        code?: string;
+        title?: string;
+        message?: string;
+        calibration?: {
+          IconOffX: number;
+          IconOffY: number;
+          BrowseOffX: number;
+          BrowseOffY: number;
+          CenterOffX: number;
+          CenterOffY: number;
+          HasCenter?: boolean;
+          filePath?: string;
+        };
+      }>;
+      opt4ExportXml?: (payload: {
+        targetDate: string;
+        grid: number[][];
+      }) => Promise<{
+        ok: boolean;
+        code?: string;
+        title?: string;
+        message?: string;
+        fileName?: string;
+        base64?: string;
+        xmlText?: string;
+      }>;
+      opt4AttachXml?: (payload: {
+        xmlPath: string;
+      }) => Promise<{
+        ok: boolean;
+        attached?: boolean;
+        code?: string;
+        title?: string;
+        message?: string;
+      }>;
+      onUpdateProgress?: (callback: (data: UpdateProgressState) => void) => () => void;
     };
   }
 }
 import { APP_DEFAULT_VERSION, DEFAULT_APP_SETTINGS, THEME_BANK } from './constants/themes';
 import {
   AppSettings,
+  DesktopExecutableInfo,
   GeneratedReportRecord,
   GitHubRelease,
   SessionLogEntry,
+  UpdateProgressState,
 } from './types/wesm';
-import { base64ToBlob, triggerBlobDownload } from './utils/wesmGenerators';
 import {
   fetchLatestGitHubRelease,
-  isNewerVersion,
+  isReleaseUpdateAvailable,
   loadOtaConfig,
   saveOtaConfig,
 } from './utils/githubOta';
@@ -51,6 +198,14 @@ import { Option2SER } from './components/Option2SER';
 import { Option3WER } from './components/Option3WER';
 import { Option4Nomination } from './components/Option4Nomination';
 import { SettingsModal } from './components/SettingsModal';
+import { LeftPanelProvider } from './components/LeftPanelContext';
+import { DuplicateFileModal } from './components/DuplicateFileModal';
+import {
+  DuplicateConflictRequest,
+  DuplicateConflictResolution,
+  registerDuplicateConflictResolver,
+} from './utils/outputDirectory';
+import { DashboardLayouts, getLayoutProfile } from './components/DashboardLayouts';
 
 const SETTINGS_STORAGE_KEY = 'urc_wesm_app_settings_v1';
 const HISTORY_STORAGE_KEY = 'urc_wesm_generated_history_v1';
@@ -80,6 +235,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<'dashboard' | 'logsheet' | 'ser' | 'wer' | 'nomination'>('dashboard');
   const [settings, setSettings] = useState<AppSettings>(() => loadAppSettings());
   const [history, setHistory] = useState<GeneratedReportRecord[]>(() => loadGeneratedHistory());
+  const [checklistResetNonce, setChecklistResetNonce] = useState(0);
   const [sessionLogs, setSessionLogs] = useState<SessionLogEntry[]>(() => [
     {
       id: 'init',
@@ -90,10 +246,102 @@ export default function App() {
   ]);
 
   const [showSettings, setShowSettings] = useState(false);
+  const [settingsInitialSection, setSettingsInitialSection] = useState<'updates' | null>(null);
   const [availableUpdate, setAvailableUpdate] = useState<GitHubRelease | null>(null);
   const [showUpdatePopup, setShowUpdatePopup] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressState | null>(null);
+  const [executableInfo, setExecutableInfo] = useState<DesktopExecutableInfo | null>(null);
   const [isMinimizedPreview, setIsMinimizedPreview] = useState(false);
+  const [isMaximized, setIsMaximized] = useState(false);
+  const [webWinSize, setWebWinSize] = useState<{ width: number; height: number }>({
+    width: 1140,
+    height: 780,
+  });
+  const [webWinOffset, setWebWinOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    height: typeof window !== 'undefined' ? window.innerHeight : 860,
+  }));
+  const dragResizeRef = useRef<{
+    active: boolean;
+    edge: 'right' | 'bottom' | 'corner';
+    startX: number;
+    startY: number;
+    startW: number;
+    startH: number;
+  } | null>(null);
+  const dragMoveRef = useRef<{
+    active: boolean;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+  } | null>(null);
+  const [dupRequest, setDupRequest] = useState<DuplicateConflictRequest | null>(null);
+  const dupResolverRef = useRef<((res: DuplicateConflictResolution) => void) | null>(null);
   const isDesktop = typeof window !== 'undefined' && Boolean(window.desktopAPI?.isDesktop);
+  const activeVersionLabel = (executableInfo?.installedTag || APP_DEFAULT_VERSION).replace(/^v?/i, 'v');
+
+  useEffect(() => {
+    if (!isDesktop) {
+      const onResize = () => {
+        setViewportSize({ width: window.innerWidth, height: window.innerHeight });
+      };
+      window.addEventListener('resize', onResize);
+      return () => window.removeEventListener('resize', onResize);
+    }
+
+    let cancelled = false;
+    window.desktopAPI
+      ?.getWindowState?.()
+      .then((st) => {
+        if (!cancelled && st) setIsMaximized(Boolean(st.isMaximized));
+      })
+      .catch(() => {});
+
+    const unsub = window.desktopAPI?.onWindowStateChange?.((st) => {
+      setIsMaximized(Boolean(st?.isMaximized));
+    });
+    return () => {
+      cancelled = true;
+      unsub?.();
+    };
+  }, [isDesktop]);
+
+  useEffect(() => {
+    registerDuplicateConflictResolver(
+      (request) =>
+        new Promise<DuplicateConflictResolution>((resolve) => {
+          if (dupResolverRef.current) {
+            dupResolverRef.current({ action: 'cancel' });
+          }
+          dupResolverRef.current = resolve;
+          setDupRequest(request);
+        })
+    );
+    return () => {
+      registerDuplicateConflictResolver(null);
+      if (dupResolverRef.current) {
+        dupResolverRef.current({ action: 'cancel' });
+        dupResolverRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleResolveDuplicate = useCallback((resolution: DuplicateConflictResolution) => {
+    setDupRequest(null);
+    const resolve = dupResolverRef.current;
+    dupResolverRef.current = null;
+    if (resolve) resolve(resolution);
+  }, []);
+
+  useEffect(() => {
+    if (!isDesktop || !window.desktopAPI?.onUpdateProgress) return;
+    const unsubscribe = window.desktopAPI.onUpdateProgress((progress) => {
+      setUpdateProgress(progress);
+    });
+    return unsubscribe;
+  }, [isDesktop]);
 
   useEffect(() => {
     if (isDesktop) {
@@ -160,30 +408,46 @@ export default function App() {
 
   useEffect(() => {
     if (!isDesktop || !window.desktopAPI?.getDefaultOutputFolder) return;
-    if (settings.outputDirectory && settings.outputDirectory.trim()) return;
+    const cur = (settings.outputDirectory || '').trim();
+    const isLegacyDefault =
+      !cur ||
+      cur === 'Desktop\\GENERATED FILES' ||
+      cur === 'C:\\Users\\Public\\Documents\\URC-WESM Reports v4.4_test' ||
+      /\\Documents\\URC-WESM Reports$/i.test(cur);
+    if (!isLegacyDefault) return;
     window.desktopAPI.getDefaultOutputFolder().then((defaultDir) => {
-      if (defaultDir) {
+      if (defaultDir && defaultDir !== cur) {
         updateSettings({ outputDirectory: defaultDir });
       }
     }).catch(() => {});
   }, [isDesktop, settings.outputDirectory, updateSettings]);
 
-  // Silently check GitHub Releases for urcwesm/wesm-suite on startup (ignores offline/404)
+  // Silently check GitHub Releases for urcwesm/WesmSuite_v1.0.0 on startup (ignores offline/404)
   useEffect(() => {
     let cancelled = false;
     const cfg = loadOtaConfig();
     const owner = cfg.owner === 'urcwesm' ? cfg.owner : 'urcwesm';
-    const repo = cfg.repo && cfg.repo !== 'URC-WESM-Suite' ? cfg.repo : 'wesm-suite';
-    fetchLatestGitHubRelease(owner, repo, cfg.token)
-      .then((release) => {
+    const repo =
+      cfg.repo && cfg.repo !== 'URC-WESM-Suite' && cfg.repo !== 'wesm-suite'
+        ? cfg.repo
+        : 'WesmSuite_v1.0.0';
+
+    const exeInfoPromise: Promise<DesktopExecutableInfo | null> =
+      isDesktop && window.desktopAPI?.getExecutableInfo
+        ? window.desktopAPI.getExecutableInfo().catch(() => null)
+        : Promise.resolve(null);
+
+    Promise.all([fetchLatestGitHubRelease(owner, repo, cfg.token), exeInfoPromise])
+      .then(([release, exeInfo]) => {
         if (cancelled) return;
+        if (exeInfo) setExecutableInfo(exeInfo);
         saveOtaConfig({
           ...cfg,
           owner,
           repo,
           lastCheckedAt: new Date().toISOString(),
         });
-        if (isNewerVersion(release.tag_name, APP_DEFAULT_VERSION)) {
+        if (isReleaseUpdateAvailable(release, APP_DEFAULT_VERSION, exeInfo)) {
           setAvailableUpdate(release);
           addLog(
             `New release available: ${release.tag_name} (current v${APP_DEFAULT_VERSION})`,
@@ -202,7 +466,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [addLog]);
+  }, [addLog, isDesktop]);
 
   const handleDismissUpdate = () => {
     if (availableUpdate) {
@@ -214,19 +478,95 @@ export default function App() {
 
   const handleAllowUpdate = useCallback(
     async (release: GitHubRelease) => {
+      if (updateProgress?.active) return;
+
       const cfg = loadOtaConfig();
+      const owner = cfg.owner === 'urcwesm' ? cfg.owner : 'urcwesm';
+      const repo =
+        cfg.repo && cfg.repo !== 'URC-WESM-Suite' && cfg.repo !== 'wesm-suite'
+          ? cfg.repo
+          : 'WesmSuite_v1.0.0';
+
       saveOtaConfig({
         ...cfg,
+        owner,
+        repo,
         autoCheckEnabled: true,
         dismissedTag: null,
       });
-      setShowUpdatePopup(false);
-      addLog(`Update to ${release.tag_name} allowed by user`, 'success');
+      addLog(`Downloading & applying update ${release.tag_name}...`, 'info');
 
-      if (isDesktop) {
-        window.open(release.html_url, '_blank', 'noopener,noreferrer');
+      if (isDesktop && window.desktopAPI?.applyUpdate) {
+        const exeAsset =
+          release.assets?.find((a) => /URC-WESM-Suite\.exe/i.test(a.name)) ||
+          release.assets?.find((a) => /\.exe$/i.test(a.name));
+
+        setUpdateProgress({
+          active: true,
+          tagName: release.tag_name,
+          stage: 'starting',
+          percent: 0,
+          downloadedBytes: 0,
+          totalBytes: exeAsset?.size || 0,
+          message: `Starting automatic update to ${release.tag_name}...`,
+        });
+
+        try {
+          const res = await window.desktopAPI.applyUpdate({
+            owner,
+            repo,
+            tagName: release.tag_name,
+            downloadUrl: exeAsset?.browser_download_url,
+            assetName: exeAsset?.name,
+          });
+          if (!res.ok) {
+            const errMsg = res.error || 'Automatic update failed.';
+            setUpdateProgress({
+              active: false,
+              tagName: release.tag_name,
+              stage: 'error',
+              percent: 0,
+              downloadedBytes: 0,
+              totalBytes: 0,
+              message: errMsg,
+            });
+            addLog(`Update error: ${errMsg}`, 'error');
+          } else {
+            addLog(`Installing ${release.tag_name} and restarting...`, 'success');
+          }
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : 'Automatic update failed.';
+          setUpdateProgress({
+            active: false,
+            tagName: release.tag_name,
+            stage: 'error',
+            percent: 0,
+            downloadedBytes: 0,
+            totalBytes: 0,
+            message: errMsg,
+          });
+          addLog(`Update error: ${errMsg}`, 'error');
+        }
         return;
       }
+
+      // Browser / web mode: refresh to latest web bundle directly without opening GitHub
+      setUpdateProgress({
+        active: true,
+        tagName: release.tag_name,
+        stage: 'installing',
+        percent: 100,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        message: `Applying web update ${release.tag_name} and reloading...`,
+      });
+      saveOtaConfig({
+        ...cfg,
+        owner,
+        repo,
+        autoCheckEnabled: true,
+        dismissedTag: release.tag_name,
+      });
 
       if (typeof caches !== 'undefined') {
         try {
@@ -240,7 +580,7 @@ export default function App() {
       nextUrl.searchParams.set('v', release.tag_name);
       window.location.replace(nextUrl.toString());
     },
-    [addLog, isDesktop]
+    [addLog, isDesktop, updateProgress?.active]
   );
 
   const recordGenerated = useCallback((rec: GeneratedReportRecord) => {
@@ -274,75 +614,41 @@ export default function App() {
     localStorage.removeItem(SETTINGS_STORAGE_KEY);
     localStorage.removeItem(HISTORY_STORAGE_KEY);
     localStorage.removeItem('urc_wesm_opt4_daily_v1');
+    localStorage.removeItem('urc_wesm_report_checklist_v1');
     setSettings({ ...DEFAULT_APP_SETTINGS });
     setHistory([]);
+    setChecklistResetNonce((n) => n + 1);
     addLog('Reset application settings and history to factory defaults', 'warn');
   };
 
-  const handleDownloadHistoryItem = (item: GeneratedReportRecord) => {
-    if (!item.dataBase64) {
-      addLog(`File data for '${item.fileName}' expired from browser cache — regenerate from module`, 'warn');
-      return;
-    }
-    const mimeMap: Record<GeneratedReportRecord['fileType'], string> = {
-      xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      pdf: 'application/pdf',
-      xml: 'application/xml',
-      zip: 'application/zip',
-    };
-    const blob = base64ToBlob(item.dataBase64, mimeMap[item.fileType]);
-    triggerBlobDownload(blob, item.fileName);
-  };
-
-  const optionCards = [
-    {
-      id: 'logsheet' as const,
-      num: '01',
-      title: 'WESM Daily Logsheet',
-      desc: 'Multi-sheet Excel workbook with daily 24-hour generation tabs formatted as MMMM dd, yyyy.',
-      accent: 'var(--theme-acc1)',
-      icon: <FileSpreadsheet className="h-7 w-7" />,
-    },
-    {
-      id: 'ser' as const,
-      num: '02',
-      title: 'Significant Event Report (SER)',
-      desc: 'Annex C-2, SER, Resumption Excel files & official PDF with transparent e-Signature & Outlook Web auto-fill.',
-      accent: 'var(--theme-acc2)',
-      icon: <AlertTriangle className="h-7 w-7" />,
-    },
-    {
-      id: 'wer' as const,
-      num: '03',
-      title: 'Weekly Event Report (WER)',
-      desc: 'PowerExport parser, SER scanner, 7-day generation table, Excel & PDF compilation.',
-      accent: 'var(--theme-acc3)',
-      icon: <BarChart3 className="h-7 w-7" />,
-    },
-    {
-      id: 'nomination' as const,
-      num: '04',
-      title: 'NMMS Nomination Uploader',
-      desc: 'Daily & Day-Ahead 24x12 interval grids, Excel Ctrl+V paste support, block compression & NMMS XML export.',
-      accent: 'var(--theme-acc4)',
-      icon: <UploadCloud className="h-7 w-7" />,
-    },
-  ];
-
-  // Dynamic Layout Design adjustments matching PS1 10 Layout Designs
   const layoutId = settings.layoutDesignId || 'layout_1';
-
-  // Layout 3, 7, 10 use top-nav header framing; layout 1, 2, 5, 6, 8, 9 use sidebar framing; layout 4 uses compact grid framing
-  const isTopNavLayout = ['layout_3', 'layout_7', 'layout_10'].includes(layoutId);
-  const isCompactGrid = layoutId === 'layout_4';
-  const isGlassmorphic = layoutId === 'layout_9';
+  const activeLayoutProfile = useMemo(() => getLayoutProfile(layoutId), [layoutId]);
   const isIndustrial = layoutId === 'layout_2';
+  const isAuditMasthead = layoutId === 'layout_10';
+  const isRowShell = ['left-sidebar', 'right-sidebar', 'icon-rail', 'plant-asymmetric', 'floating-glass'].includes(
+    activeLayoutProfile.shell
+  );
 
   const handleWindowMinimize = () => {
     if (window.desktopAPI?.minimize) {
       window.desktopAPI.minimize();
     } else {
       setIsMinimizedPreview(true);
+    }
+  };
+
+  const handleWindowMaximize = async () => {
+    if (window.desktopAPI?.toggleMaximize) {
+      const next = await window.desktopAPI.toggleMaximize();
+      setIsMaximized(Boolean(next?.isMaximized));
+      return;
+    }
+    const nextMax = !isMaximized;
+    setIsMaximized(nextMax);
+    if (nextMax && document.documentElement.requestFullscreen) {
+      document.documentElement.requestFullscreen().catch(() => {});
+    } else if (!nextMax && document.fullscreenElement && document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {});
     }
   };
 
@@ -377,8 +683,178 @@ export default function App() {
     );
   }
 
+  const webOuterW = isMaximized
+    ? viewportSize.width
+    : Math.min(webWinSize.width, Math.max(820, viewportSize.width - 24));
+  const webOuterH = isMaximized
+    ? viewportSize.height
+    : Math.min(webWinSize.height, Math.max(560, viewportSize.height - 24));
+  const webScale = isDesktop
+    ? 1
+    : Math.max(0.72, Math.min(2.5, Math.min(webOuterW / 1140, webOuterH / 780)));
+
+  useEffect(() => {
+    const endAllWindowDrags = () => {
+      if (dragMoveRef.current?.active) {
+        dragMoveRef.current = null;
+        if (isDesktop) window.desktopAPI?.endWindowDrag?.();
+      }
+      if (dragResizeRef.current?.active) {
+        dragResizeRef.current = null;
+        if (isDesktop) window.desktopAPI?.endDragResize?.();
+      }
+    };
+
+    const handleGlobalMove = (ev: PointerEvent | MouseEvent) => {
+      if (isDesktop) return;
+      if (dragMoveRef.current?.active && !isMaximized) {
+        const dx = ev.clientX - dragMoveRef.current.startX;
+        const dy = ev.clientY - dragMoveRef.current.startY;
+        setWebWinOffset({
+          x: Math.round(dragMoveRef.current.originX + dx),
+          y: Math.round(dragMoveRef.current.originY + dy),
+        });
+      }
+      if (dragResizeRef.current?.active && !isMaximized) {
+        const edge = dragResizeRef.current.edge;
+        const dx = edge === 'bottom' ? 0 : ev.clientX - dragResizeRef.current.startX;
+        const dy = edge === 'right' ? 0 : ev.clientY - dragResizeRef.current.startY;
+        setWebWinSize({
+          width: Math.max(820, Math.min(viewportSize.width - 16, Math.round(dragResizeRef.current.startW + dx))),
+          height: Math.max(560, Math.min(viewportSize.height - 16, Math.round(dragResizeRef.current.startH + dy))),
+        });
+      }
+    };
+
+    window.addEventListener('pointermove', handleGlobalMove);
+    window.addEventListener('pointerup', endAllWindowDrags);
+    window.addEventListener('pointercancel', endAllWindowDrags);
+    window.addEventListener('mouseup', endAllWindowDrags);
+    window.addEventListener('blur', endAllWindowDrags);
+    return () => {
+      window.removeEventListener('pointermove', handleGlobalMove);
+      window.removeEventListener('pointerup', endAllWindowDrags);
+      window.removeEventListener('pointercancel', endAllWindowDrags);
+      window.removeEventListener('mouseup', endAllWindowDrags);
+      window.removeEventListener('blur', endAllWindowDrags);
+    };
+  }, [isDesktop, isMaximized, viewportSize.height, viewportSize.width]);
+
+  const handleShellPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || isMaximized) return;
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+    const dragRegion = target.closest('.app-drag-region');
+    if (!dragRegion) return;
+    if (target.closest('button, a, input, select, textarea, label, [role="button"], .app-no-drag')) {
+      return;
+    }
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {}
+    if (isDesktop) {
+      dragMoveRef.current = {
+        active: true,
+        startX: e.screenX,
+        startY: e.screenY,
+        originX: 0,
+        originY: 0,
+      };
+      window.desktopAPI?.startWindowDrag?.();
+    } else {
+      dragMoveRef.current = {
+        active: true,
+        startX: e.clientX,
+        startY: e.clientY,
+        originX: webWinOffset.x,
+        originY: webWinOffset.y,
+      };
+    }
+  };
+
+  const handleShellDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (!target || !target.closest('.app-drag-region')) return;
+    if (target.closest('button, a, input, select, textarea, label, [role="button"], .app-no-drag')) {
+      return;
+    }
+    void handleWindowMaximize();
+  };
+
+  const startEdgeResize = (edge: 'right' | 'bottom' | 'corner', e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || isMaximized) return;
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {}
+    dragResizeRef.current = {
+      active: true,
+      edge,
+      startX: e.clientX,
+      startY: e.clientY,
+      startW: webOuterW,
+      startH: webOuterH,
+    };
+    if (isDesktop) {
+      window.desktopAPI?.startDragResize?.({ edge });
+    }
+  };
+
+  const handleResizePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragResizeRef.current?.active || isMaximized) return;
+    if (isDesktop) {
+      window.desktopAPI?.moveDragResize?.();
+      return;
+    }
+    const edge = dragResizeRef.current.edge;
+    const dx = edge === 'bottom' ? 0 : e.clientX - dragResizeRef.current.startX;
+    const dy = edge === 'right' ? 0 : e.clientY - dragResizeRef.current.startY;
+    setWebWinSize({
+      width: Math.max(820, Math.min(viewportSize.width - 16, Math.round(dragResizeRef.current.startW + dx))),
+      height: Math.max(560, Math.min(viewportSize.height - 16, Math.round(dragResizeRef.current.startH + dy))),
+    });
+  };
+
+  const handleResizePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragResizeRef.current?.active) return;
+    dragResizeRef.current = null;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {}
+    if (isDesktop) {
+      window.desktopAPI?.endDragResize?.();
+    }
+  };
+
   const windowControls = (
     <div className="app-no-drag flex items-center gap-1.5 shrink-0">
+      <button
+        type="button"
+        onClick={() => {
+          setSettingsInitialSection('updates');
+          setShowSettings(true);
+        }}
+        className="relative flex h-8 w-8 items-center justify-center rounded-lg border transition-colors hover:bg-white/10 active:scale-95"
+        style={{
+          borderColor: 'var(--theme-border)',
+          color: availableUpdate ? 'var(--theme-glow)' : 'var(--theme-sub)',
+        }}
+        title={availableUpdate ? `Update available: ${availableUpdate.tag_name}` : 'Updates & Notifications'}
+        aria-label={availableUpdate ? `Update available: ${availableUpdate.tag_name}` : 'Open updates'}
+      >
+        <Bell className="h-4 w-4" />
+        {availableUpdate && (
+          <span
+            className="absolute -top-0.5 -right-0.5 flex h-2.5 w-2.5"
+            aria-label="Update available"
+          >
+            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-75" />
+            <span className="relative inline-flex h-2.5 w-2.5 rounded-full border border-white bg-red-500" />
+          </span>
+        )}
+      </button>
       <button
         type="button"
         onClick={handleWindowMinimize}
@@ -388,6 +864,18 @@ export default function App() {
         aria-label="Minimize window"
       >
         <Minus className="h-4 w-4" />
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          void handleWindowMaximize();
+        }}
+        className="flex h-8 w-8 items-center justify-center rounded-lg border transition-colors hover:bg-white/10 active:scale-95"
+        style={{ borderColor: 'var(--theme-border)', color: 'var(--theme-sub)' }}
+        title={isMaximized ? 'Restore Window Size' : 'Maximize & Stretch Fullscreen'}
+        aria-label={isMaximized ? 'Restore window size' : 'Maximize window'}
+      >
+        {isMaximized ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
       </button>
       <button
         type="button"
@@ -405,12 +893,12 @@ export default function App() {
   return (
     <div
       className={
-        isDesktop
+        isDesktop || isMaximized
           ? 'h-screen w-screen overflow-hidden'
-          : 'flex min-h-screen items-center justify-center p-3 sm:p-5'
+          : 'flex min-h-screen items-center justify-center p-3'
       }
       style={{
-        backgroundColor: isDesktop
+        backgroundColor: isDesktop || isMaximized
           ? 'var(--theme-bg)'
           : activeTheme.isLight
             ? '#cbd5e1'
@@ -418,308 +906,99 @@ export default function App() {
       }}
     >
       <div
-        className={`flex flex-col overflow-hidden border ${
-          isDesktop
+        onPointerDown={handleShellPointerDown}
+        onDoubleClick={handleShellDoubleClick}
+        className={`relative overflow-hidden border ${
+          isDesktop || isMaximized
             ? 'h-screen w-screen rounded-none shadow-none'
-            : 'w-[1140px] max-w-[96vw] h-[780px] max-h-[94vh] rounded-3xl shadow-2xl'
-        } ${activeTab === 'dashboard' && !isTopNavLayout ? 'lg:flex-row' : ''} animate-fade-in`}
+            : 'rounded-3xl shadow-2xl'
+        } animate-fade-in`}
         style={{
           backgroundColor: 'var(--theme-bg)',
           color: 'var(--theme-text)',
-          borderColor: isIndustrial ? 'var(--theme-acc1)' : 'var(--theme-border)',
-          borderWidth: isIndustrial ? '3px' : '1px',
+          ...(isDesktop || isMaximized
+            ? {}
+            : {
+                width: `${webOuterW}px`,
+                height: `${webOuterH}px`,
+                transform: `translate3d(${webWinOffset.x}px, ${webWinOffset.y}px, 0)`,
+              }),
+          borderColor: isIndustrial
+            ? 'var(--theme-acc1)'
+            : isAuditMasthead
+              ? 'var(--theme-text)'
+              : 'var(--theme-border)',
+          borderWidth: isMaximized ? '0px' : isIndustrial ? '3px' : isAuditMasthead ? '2px' : '1px',
         }}
       >
+        <div
+          className={`flex flex-col overflow-hidden ${
+            activeTab === 'dashboard' && isRowShell ? 'lg:flex-row' : ''
+          }`}
+          style={
+            isDesktop
+              ? { width: '100%', height: '100%' }
+              : {
+                  width: `${Math.round(webOuterW / webScale)}px`,
+                  height: `${Math.round(webOuterH / webScale)}px`,
+                  zoom: webScale,
+                }
+          }
+        >
+        <LeftPanelProvider>
         {activeTab === 'dashboard' ? (
-          <>
-            {/* Sidebar Navigation (Hidden for Top Nav Layouts 3, 7, 10) */}
-            {!isTopNavLayout && (
-              <aside
-                className={`flex w-full shrink-0 flex-col justify-between border-b p-5 lg:w-60 lg:border-b-0 lg:border-r shadow-xl ${isGlassmorphic ? 'backdrop-blur-md bg-opacity-75' : ''}`}
-                style={{ backgroundColor: 'var(--theme-panel)', borderColor: 'var(--theme-border)' }}
-              >
-                <div className="space-y-5">
-                  <div className="app-drag-region -mx-2 -mt-2 px-2 pt-2 pb-1">
-                    <div
-                      onClick={() => setActiveTab('dashboard')}
-                      className="app-no-drag flex items-center gap-2.5 cursor-pointer select-none"
-                    >
-                      <img
-                        src="/app-icon.png"
-                        alt="URC-WESM Suite"
-                        referrerPolicy="no-referrer"
-                        className="h-9 w-9 shrink-0 rounded-xl shadow-md"
-                      />
-                      <div className="font-display text-base font-extrabold tracking-tight">
-                        URC-WESM Suite
-                      </div>
-                    </div>
-                  </div>
-
-                  <div
-                    className="flex items-center justify-between rounded-2xl border px-3.5 py-2.5 text-xs shadow-inner"
-                    style={{ backgroundColor: 'var(--theme-input)', borderColor: 'var(--theme-border)' }}
-                  >
-                    <div>
-                      <div className="text-[11px] font-medium" style={{ color: 'var(--theme-sub)' }}>
-                        Reports Today
-                      </div>
-                      <div className="font-mono-tabular text-base font-bold" style={{ color: 'var(--theme-glow)' }}>
-                        {todayCount}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateSettings({
-                          todayResetOffset: rawTodayCount,
-                          todayResetDate: todayStr,
-                        })
-                      }
-                      className="btn-3d inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-[11px] font-medium"
-                      style={{ borderColor: 'var(--theme-border)' }}
-                      title="Reset today's count"
-                    >
-                      <RotateCcw className="h-3 w-3" />
-                      Reset
-                    </button>
-                  </div>
-                </div>
-
-                <div className="mt-6 space-y-3 border-t pt-4" style={{ borderColor: 'var(--theme-border)' }}>
-                  <button
-                    type="button"
-                    onClick={() => setShowSettings(true)}
-                    className="btn-3d relative flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-3 text-xs font-bold text-white shadow-xl"
-                    style={{ backgroundColor: 'var(--theme-acc1)' }}
-                    title={availableUpdate ? `Update available: ${availableUpdate.tag_name}` : 'Settings'}
-                  >
-                    <Settings className="h-4 w-4" />
-                    Settings
-                    {availableUpdate && (
-                      <span
-                        className="absolute -top-1 -right-1 flex h-3.5 w-3.5"
-                        aria-label="Update available"
-                      >
-                        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-75" />
-                        <span className="relative inline-flex h-3.5 w-3.5 rounded-full border-2 border-white bg-red-500" />
-                      </span>
-                    )}
-                  </button>
-                </div>
-              </aside>
-            )}
-
-            {/* Main Dashboard Content Area */}
-            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-              {/* Top Header Contract (Draggable Title Bar + Attached Window Controls) */}
-              <header
-                className="app-drag-region flex shrink-0 items-center justify-between gap-4 border-b pl-6 pr-3 py-3 shadow-sm select-none"
-                style={{ backgroundColor: 'var(--theme-card)', borderColor: 'var(--theme-border)' }}
-              >
-                <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
-                  {isTopNavLayout && (
-                    <img
-                      src="/app-icon.png"
-                      alt="URC-WESM Suite"
-                      referrerPolicy="no-referrer"
-                      className="h-7 w-7 shrink-0 rounded-lg shadow-sm"
-                    />
-                  )}
-                  <span className="font-display text-lg sm:text-xl font-bold" style={{ color: 'var(--theme-sub)' }}>
-                    URC-WESM
-                  </span>
-                  <span className="text-lg sm:text-xl" style={{ color: 'var(--theme-sub)' }}>/</span>
-                  <span className="font-display text-xl sm:text-2xl font-extrabold tracking-tight">
-                    Dashboard
-                  </span>
-                </div>
-
-                <div className="app-no-drag flex items-center gap-2 shrink-0">
-                  {isTopNavLayout && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => setShowSettings(true)}
-                        className="btn-3d relative inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold text-white whitespace-nowrap shrink-0"
-                        style={{ backgroundColor: 'var(--theme-acc1)' }}
-                        title={availableUpdate ? `Update available: ${availableUpdate.tag_name}` : 'Settings'}
-                      >
-                        <Settings className="h-3.5 w-3.5" />
-                        Settings
-                        {availableUpdate && (
-                          <span
-                            className="absolute -top-1 -right-1 flex h-3 w-3"
-                            aria-label="Update available"
-                          >
-                            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-75" />
-                            <span className="relative inline-flex h-3 w-3 rounded-full border-2 border-white bg-red-500" />
-                          </span>
-                        )}
-                      </button>
-                      <div
-                        className="mx-1 h-5 w-px shrink-0"
-                        style={{ backgroundColor: 'var(--theme-border)' }}
-                      />
-                    </>
-                  )}
-
-                  {windowControls}
-                </div>
-              </header>
-
-              {/* Main Dashboard Viewport */}
-              <main className={`mx-auto w-full ${isCompactGrid ? 'max-w-full' : 'max-w-6xl'} flex-1 overflow-y-auto space-y-5 p-5 animate-fade-in`}>
-                {/* 4 3D Bulging Generator Option Cards */}
-                <div className={`grid gap-4 ${isCompactGrid ? 'md:grid-cols-4' : 'md:grid-cols-2'}`}>
-                  {optionCards.map((card) => (
-                    <button
-                      key={card.id}
-                      type="button"
-                      onClick={() => setActiveTab(card.id)}
-                      className="btn-3d group flex flex-col justify-between gap-4 rounded-3xl border p-6 text-left shadow-xl transition-all transform hover:scale-[1.01]"
-                      style={{
-                        backgroundColor: 'var(--theme-card)',
-                        borderColor: 'var(--theme-border)',
-                      }}
-                    >
-                      <div className="space-y-3">
-                        <div className="flex items-center gap-3">
-                          <span
-                            className="flex h-14 w-14 items-center justify-center rounded-2xl text-white shadow-lg border-b-2 border-black/30"
-                            style={{ backgroundColor: card.accent }}
-                          >
-                            {card.icon}
-                          </span>
-                          <div>
-                            <div className="font-mono-tabular text-xs font-extrabold tracking-wider" style={{ color: card.accent }}>
-                              OPTION {card.num}
-                            </div>
-                            <h3 className="font-display text-lg font-bold">{card.title}</h3>
-                          </div>
-                        </div>
-                        <p className="text-xs leading-relaxed" style={{ color: 'var(--theme-sub)' }}>
-                          {card.desc}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-1 text-xs font-bold transition-transform group-hover:translate-x-1" style={{ color: card.accent }}>
-                        <span>Launch Generator</span>
-                        <ArrowRight className="h-4 w-4" />
-                      </div>
-                    </button>
-                  ))}
-                </div>
-
-                {/* Recent Generated Reports Display & Session Activity Log */}
-                <div className="grid gap-6 lg:grid-cols-12 animate-fade-in">
-                  <div
-                    className="rounded-3xl border p-5 lg:col-span-7 shadow-xl"
-                    style={{ backgroundColor: 'var(--theme-card)', borderColor: 'var(--theme-border)' }}
-                  >
-                    <div className="mb-3 flex items-center justify-between gap-2">
-                      <h2 className="font-display text-sm font-bold">
-                        Recent Generated Reports Display ({history.length})
-                      </h2>
-                      {history.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setHistory([]);
-                            localStorage.removeItem(HISTORY_STORAGE_KEY);
-                            addLog('Cleared Recent Generated Reports list', 'info');
-                          }}
-                          className="inline-flex items-center gap-1 text-xs hover:underline font-semibold"
-                          style={{ color: 'var(--theme-sub)' }}
-                        >
-                          <Trash2 className="h-3 w-3" />
-                          Clear
-                        </button>
-                      )}
-                    </div>
-
-                    {history.length === 0 ? (
-                      <div
-                        className="rounded-3xl border border-dashed py-10 text-center text-xs"
-                        style={{ borderColor: 'var(--theme-border)', color: 'var(--theme-sub)' }}
-                      >
-                        No generated reports yet. Select any report module above to generate Excel, PDF, or XML files.
-                      </div>
-                    ) : (
-                      <div
-                        className="max-h-52 divide-y overflow-y-auto rounded-3xl border shadow-inner"
-                        style={{ borderColor: 'var(--theme-border)', backgroundColor: 'var(--theme-panel)' }}
-                      >
-                        {history.map((item) => (
-                          <div
-                            key={item.id}
-                            className="flex items-center justify-between gap-3 px-4 py-3 text-xs"
-                          >
-                            <div className="min-w-0">
-                              <div className="truncate font-bold">{item.fileName}</div>
-                              <div className="font-mono-tabular text-[11px]" style={{ color: 'var(--theme-sub)' }}>
-                                {item.module} · {new Date(item.timestamp).toLocaleTimeString()} · {item.sizeLabel}
-                              </div>
-                            </div>
-                            {item.dataBase64 && (
-                              <button
-                                type="button"
-                                onClick={() => handleDownloadHistoryItem(item)}
-                                className="btn-3d px-3 py-1.5 text-xs font-bold text-white rounded-2xl shrink-0"
-                                style={{ backgroundColor: 'var(--theme-acc2)' }}
-                              >
-                                <Download className="inline h-3.5 w-3.5 mr-1" />
-                                Save
-                              </button>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  <div
-                    className="rounded-3xl border p-5 lg:col-span-5 shadow-xl"
-                    style={{ backgroundColor: 'var(--theme-card)', borderColor: 'var(--theme-border)' }}
-                  >
-                    <div className="mb-3 flex items-center gap-2">
-                      <Activity className="h-4 w-4" style={{ color: 'var(--theme-glow)' }} />
-                      <h2 className="font-display text-sm font-bold">Session Activity Log</h2>
-                    </div>
-                    <div
-                      className="font-mono-tabular h-52 space-y-1.5 overflow-y-auto rounded-3xl border p-3 text-[11px] shadow-inner"
-                      style={{
-                        backgroundColor: 'var(--theme-input)',
-                        borderColor: 'var(--theme-border)',
-                      }}
-                    >
-                      {sessionLogs.map((log) => (
-                        <div
-                          key={log.id}
-                          style={{
-                            color:
-                              log.level === 'error'
-                                ? '#F87171'
-                                : log.level === 'warn'
-                                  ? '#FBBF24'
-                                  : log.level === 'success'
-                                    ? '#34D399'
-                                    : 'var(--theme-sub)',
-                          }}
-                        >
-                          <span className="opacity-70">[{log.time}]</span> {log.message}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </main>
-            </div>
-          </>
+          <DashboardLayouts
+            profile={activeLayoutProfile}
+            activeVersionLabel={activeVersionLabel}
+            todayCount={todayCount}
+            outputDirectory={settings.outputDirectory}
+            isDesktop={isDesktop}
+            checklistResetNonce={checklistResetNonce}
+            showChecklistPanel={settings.showChecklistPanel !== false}
+            showClockPanel={settings.showClockPanel !== false}
+            showHistoryPanel={settings.showHistoryPanel !== false}
+            showActivityPanel={settings.showActivityPanel !== false}
+            history={history}
+            sessionLogs={sessionLogs}
+            windowControls={windowControls}
+            onOpenModule={(id) => setActiveTab(id)}
+            onOpenSettings={() => {
+              setSettingsInitialSection(null);
+              setShowSettings(true);
+            }}
+            onCloseApp={() => {
+              if (window.desktopAPI?.close) {
+                window.desktopAPI.close();
+              } else {
+                window.close();
+              }
+            }}
+            onResetTodayCount={() =>
+              updateSettings({
+                todayResetOffset: rawTodayCount,
+                todayResetDate: todayStr,
+              })
+            }
+            onOpenOutputFolder={() => {
+              if (!window.desktopAPI?.openFolder) return;
+              window.desktopAPI
+                .openFolder(settings.outputDirectory)
+                .then((res) => {
+                  if (!res.ok && res.error) addLog(res.error, 'warn');
+                })
+                .catch(() => {});
+            }}
+            onClearHistory={() => {
+              setHistory([]);
+              localStorage.removeItem(HISTORY_STORAGE_KEY);
+              addLog('Cleared Recent Generated Reports list', 'info');
+            }}
+          />
         ) : (
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden animate-fade-in">
             {activeTab === 'logsheet' && (
               <Option1Logsheet
-                existingNames={history.map((h) => h.fileName)}
+                layoutId={layoutId}
                 outputDirectory={settings.outputDirectory}
                 onBack={() => setActiveTab('dashboard')}
                 windowControls={windowControls}
@@ -730,6 +1009,7 @@ export default function App() {
 
             {activeTab === 'ser' && (
               <Option2SER
+                layoutId={layoutId}
                 settings={settings}
                 onBack={() => setActiveTab('dashboard')}
                 windowControls={windowControls}
@@ -741,6 +1021,7 @@ export default function App() {
 
             {activeTab === 'wer' && (
               <Option3WER
+                layoutId={layoutId}
                 settings={settings}
                 onBack={() => setActiveTab('dashboard')}
                 windowControls={windowControls}
@@ -752,6 +1033,7 @@ export default function App() {
 
             {activeTab === 'nomination' && (
               <Option4Nomination
+                layoutId={layoutId}
                 outputDirectory={settings.outputDirectory}
                 onBack={() => setActiveTab('dashboard')}
                 windowControls={windowControls}
@@ -761,18 +1043,25 @@ export default function App() {
             )}
           </div>
         )}
+        </LeftPanelProvider>
 
         <SettingsModal
           isOpen={showSettings}
+          initialSection={settingsInitialSection}
           settings={settings}
           installedVersion={APP_DEFAULT_VERSION}
+          executableInfo={executableInfo}
           availableUpdate={availableUpdate}
+          updateProgress={updateProgress}
           onUpdateDetected={setAvailableUpdate}
           onAllowUpdate={handleAllowUpdate}
           onUpdateSettings={updateSettings}
           onFactoryReset={handleFactoryReset}
           onLog={addLog}
-          onClose={() => setShowSettings(false)}
+          onClose={() => {
+            setShowSettings(false);
+            setSettingsInitialSection(null);
+          }}
         />
 
         {showUpdatePopup && availableUpdate && (
@@ -797,20 +1086,24 @@ export default function App() {
                     <ArrowUpCircle className="h-5 w-5" />
                   </span>
                   <div>
-                    <h3 className="font-display text-sm font-bold">Update Available</h3>
+                    <h3 className="font-display text-sm font-bold">
+                      {updateProgress?.active ? 'Updating Application...' : 'Update Available'}
+                    </h3>
                     <p className="font-mono-tabular text-[11px]" style={{ color: 'var(--theme-sub)' }}>
                       v{APP_DEFAULT_VERSION} → {availableUpdate.tag_name}
                     </p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleDismissUpdate}
-                  className="rounded-xl p-1.5 hover:bg-white/10"
-                  aria-label="Dismiss update popup"
-                >
-                  <X className="h-4 w-4" />
-                </button>
+                {!updateProgress?.active && (
+                  <button
+                    type="button"
+                    onClick={handleDismissUpdate}
+                    className="rounded-xl p-1.5 hover:bg-white/10"
+                    aria-label="Dismiss update popup"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
               </div>
               <div className="space-y-3 p-5 text-xs">
                 <div className="font-semibold">
@@ -828,28 +1121,111 @@ export default function App() {
                     {availableUpdate.body}
                   </div>
                 )}
-                <div className="flex items-center justify-end gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={handleDismissUpdate}
-                    className="btn-3d rounded-2xl border px-4 py-2 text-xs font-bold"
-                    style={{ borderColor: 'var(--theme-border)' }}
+
+                {updateProgress && (updateProgress.active || updateProgress.stage === 'error') && (
+                  <div
+                    className={`space-y-2 rounded-2xl border p-3 text-[11px] ${
+                      updateProgress.stage === 'error'
+                        ? 'border-red-500/40 bg-red-500/10 text-red-300'
+                        : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                    }`}
                   >
-                    Later
-                  </button>
+                    <div className="flex items-center justify-between gap-2 font-semibold">
+                      <span className="truncate">{updateProgress.message}</span>
+                      {updateProgress.active && (
+                        <span className="font-mono-tabular shrink-0">{updateProgress.percent}%</span>
+                      )}
+                    </div>
+                    {updateProgress.active && (
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-black/30">
+                        <div
+                          className="h-full rounded-full transition-all duration-200"
+                          style={{
+                            width: `${Math.max(4, updateProgress.percent)}%`,
+                            backgroundColor: 'var(--theme-acc2)',
+                          }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  {!updateProgress?.active && (
+                    <button
+                      type="button"
+                      onClick={handleDismissUpdate}
+                      className="btn-3d rounded-2xl border px-4 py-2 text-xs font-bold"
+                      style={{ borderColor: 'var(--theme-border)' }}
+                    >
+                      Later
+                    </button>
+                  )}
                   <button
                     type="button"
+                    disabled={Boolean(updateProgress?.active)}
                     onClick={() => handleAllowUpdate(availableUpdate)}
-                    className="btn-3d inline-flex items-center gap-1.5 rounded-2xl px-4 py-2 text-xs font-bold text-white"
+                    className="btn-3d inline-flex items-center gap-1.5 rounded-2xl px-4 py-2 text-xs font-bold text-white disabled:opacity-60"
                     style={{ backgroundColor: 'var(--theme-acc2)' }}
                   >
-                    <ArrowUpCircle className="h-3.5 w-3.5" />
-                    Allow Update
+                    <ArrowUpCircle className={`h-3.5 w-3.5 ${updateProgress?.active ? 'animate-pulse' : ''}`} />
+                    {updateProgress?.active
+                      ? 'Updating...'
+                      : updateProgress?.stage === 'error'
+                        ? 'Retry Update'
+                        : 'Allow Update'}
                   </button>
                 </div>
               </div>
             </div>
           </div>
+        )}
+        <DuplicateFileModal request={dupRequest} onResolve={handleResolveDuplicate} />
+        </div>
+
+        {!isMaximized && (
+          <>
+            <div
+              role="presentation"
+              onPointerDown={(e) => startEdgeResize('right', e)}
+              onPointerMove={handleResizePointerMove}
+              onPointerUp={handleResizePointerUp}
+              onPointerCancel={handleResizePointerUp}
+              className="app-no-drag absolute top-12 right-0 bottom-5 z-[79] w-1.5 cursor-ew-resize"
+              title="Drag right edge to resize"
+              aria-hidden="true"
+            />
+            <div
+              role="presentation"
+              onPointerDown={(e) => startEdgeResize('bottom', e)}
+              onPointerMove={handleResizePointerMove}
+              onPointerUp={handleResizePointerUp}
+              onPointerCancel={handleResizePointerUp}
+              className="app-no-drag absolute right-5 bottom-0 left-0 z-[79] h-1.5 cursor-ns-resize"
+              title="Drag bottom edge to resize"
+              aria-hidden="true"
+            />
+            <div
+              role="presentation"
+              onPointerDown={(e) => startEdgeResize('corner', e)}
+              onPointerMove={handleResizePointerMove}
+              onPointerUp={handleResizePointerUp}
+              onPointerCancel={handleResizePointerUp}
+              className="app-no-drag fixed-corner-resize group absolute right-0 bottom-0 z-[80] flex h-5 w-5 cursor-nwse-resize items-end justify-end p-1 select-none opacity-60 transition-opacity hover:opacity-100"
+              title="Click and drag to resize window"
+              aria-label="Resize window"
+            >
+              <svg width="11" height="11" viewBox="0 0 11 11" fill="none" aria-hidden="true">
+                <path
+                  d="M9.5 2L2 9.5M9.5 5.5L5.5 9.5M9.5 9L9 9.5"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  style={{ color: 'var(--theme-sub)' }}
+                />
+              </svg>
+            </div>
+          </>
         )}
       </div>
     </div>

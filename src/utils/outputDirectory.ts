@@ -125,11 +125,129 @@ async function ensureReadWritePermission(
   return false;
 }
 
+export interface DuplicateConflictRequest {
+  folderName: string;
+  suggestedFolderName: string;
+  parentLabel: string;
+  duplicateFileNames: string[];
+  existingFolderNamesLower: Set<string>;
+}
+
+export type DuplicateConflictResolution =
+  | { action: 'overwrite' }
+  | { action: 'rename'; folderName: string }
+  | { action: 'cancel' };
+
+type DuplicateConflictResolver = (
+  request: DuplicateConflictRequest
+) => Promise<DuplicateConflictResolution>;
+
+let activeConflictResolver: DuplicateConflictResolver | null = null;
+
+export function registerDuplicateConflictResolver(
+  resolver: DuplicateConflictResolver | null
+): void {
+  activeConflictResolver = resolver;
+}
+
 export interface ExportToFolderResult {
   savedToFolder: boolean;
   folderDisplay: string;
   fileCount: number;
   fallbackDownloaded: boolean;
+  cancelled?: boolean;
+  savedFileNames: string[];
+  savedPaths?: string[];
+}
+
+function splitFileName(name: string): { stem: string; ext: string } {
+  const dot = name.lastIndexOf('.');
+  if (dot > 0) {
+    return { stem: name.slice(0, dot), ext: name.slice(dot) };
+  }
+  return { stem: name, ext: '' };
+}
+
+function sanitizeFolderSegment(raw: string): string {
+  return raw.trim().replace(/[<>:"/\\|?*]+/g, '_');
+}
+
+function buildUniqueFolderName(baseName: string, takenLower: Set<string>): string {
+  const cleanBase = sanitizeFolderSegment(baseName) || 'Duplicate';
+  let n = 1;
+  while (n < 1000) {
+    const candidate = `${cleanBase} (${n})`;
+    if (!takenLower.has(candidate.toLowerCase())) {
+      return candidate;
+    }
+    n++;
+  }
+  return `${cleanBase}_${Date.now()}`;
+}
+
+function getHistoryFileNamesLower(): Set<string> {
+  const out = new Set<string>();
+  try {
+    const raw = localStorage.getItem('urc_wesm_generated_history_v1');
+    if (!raw) return out;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return out;
+    for (const item of parsed) {
+      if (item && typeof item.fileName === 'string' && item.fileName.trim()) {
+        out.add(item.fileName.trim().toLowerCase());
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return out;
+}
+
+async function resolveFolderConflict(params: {
+  subfolderSegments: string[];
+  parentLabel: string;
+  duplicateFileNames: string[];
+  existingFolderNames: string[];
+}): Promise<{ cancelled: boolean; subfolderSegments: string[] }> {
+  const { subfolderSegments, parentLabel, duplicateFileNames, existingFolderNames } = params;
+  if (duplicateFileNames.length === 0 || !activeConflictResolver) {
+    return { cancelled: false, subfolderSegments };
+  }
+
+  const isMultiSeg = subfolderSegments.length >= 2;
+  const baseFolderName = isMultiSeg
+    ? subfolderSegments[subfolderSegments.length - 1]
+    : splitFileName(duplicateFileNames[0]).stem || subfolderSegments[0] || 'Generated';
+  const currentFolderDisplay =
+    subfolderSegments[subfolderSegments.length - 1] || baseFolderName;
+
+  const existingLower = new Set(existingFolderNames.map((n) => n.toLowerCase()));
+  if (isMultiSeg) {
+    existingLower.add(currentFolderDisplay.toLowerCase());
+  }
+
+  const suggestedFolderName = buildUniqueFolderName(baseFolderName, existingLower);
+  const resolution = await activeConflictResolver({
+    folderName: currentFolderDisplay,
+    suggestedFolderName,
+    parentLabel,
+    duplicateFileNames,
+    existingFolderNamesLower: existingLower,
+  });
+
+  if (resolution.action === 'cancel') {
+    return { cancelled: true, subfolderSegments };
+  }
+
+  if (resolution.action === 'rename') {
+    const newSeg = sanitizeFolderSegment(resolution.folderName) || suggestedFolderName;
+    const nextSegments = isMultiSeg
+      ? [...subfolderSegments.slice(0, -1), newSeg]
+      : [...subfolderSegments, newSeg];
+    return { cancelled: false, subfolderSegments: nextSegments };
+  }
+
+  return { cancelled: false, subfolderSegments };
 }
 
 async function blobToBase64(blob: Blob): Promise<string> {
@@ -145,6 +263,7 @@ async function blobToBase64(blob: Blob): Promise<string> {
 /**
  * Writes generated report blobs directly into the configured Output Folder's module subfolder
  * (e.g. "<OutputFolder>/Generated Significant Report/12172026_Unit 1/<file>").
+ * When a duplicate file exists, asks to create a separate renamed folder or overwrite the existing folder.
  * In desktop (.exe) mode, writes straight to disk using the exact path set in Settings.
  * In web mode, uses the linked FileSystemDirectoryHandle or falls back to browser downloads.
  */
@@ -163,31 +282,69 @@ export async function exportFilesToOutputFolder(params: {
     downloadFallback = true,
   } = params;
 
-  // Desktop (.exe) direct filesystem write into the exact Settings Output Folder
+  const workingFiles = files.map((f) => ({ ...f }));
+  let targetSegments = [...subfolderSegments];
+  let checkedDisk = false;
+
+  // Desktop (.exe) direct filesystem check & write into the exact Settings Output Folder
   const desktopApi = typeof window !== 'undefined' ? window.desktopAPI : undefined;
   if (desktopApi?.isDesktop && desktopApi.saveFilesToFolder) {
     try {
       let baseDir = (configuredPath || '').trim();
-      if (!baseDir && desktopApi.getDefaultOutputFolder) {
+      if ((!baseDir || baseDir === 'Desktop\\GENERATED FILES') && desktopApi.getDefaultOutputFolder) {
         baseDir = await desktopApi.getDefaultOutputFolder();
       }
+
+      if (desktopApi.checkExistingFiles) {
+        const checkRes = await desktopApi.checkExistingFiles({
+          baseDir,
+          subfolderSegments: targetSegments,
+          fileNames: workingFiles.map((f) => f.fileName),
+        });
+        if (checkRes?.ok) {
+          checkedDisk = true;
+          const existingList = checkRes.existingFiles || [];
+          if (existingList.length > 0) {
+            const resolved = await resolveFolderConflict({
+              subfolderSegments: targetSegments,
+              parentLabel: checkRes.targetDir || baseDir,
+              duplicateFileNames: existingList,
+              existingFolderNames: checkRes.siblingDirs || [],
+            });
+            if (resolved.cancelled) {
+              return {
+                savedToFolder: false,
+                folderDisplay: checkRes.targetDir || baseDir,
+                fileCount: 0,
+                fallbackDownloaded: false,
+                cancelled: true,
+                savedFileNames: [],
+              };
+            }
+            targetSegments = resolved.subfolderSegments;
+          }
+        }
+      }
+
       const payloadFiles = await Promise.all(
-        files.map(async (f) => ({
+        workingFiles.map(async (f) => ({
           fileName: f.fileName,
           base64: await blobToBase64(f.blob),
         }))
       );
       const res = await desktopApi.saveFilesToFolder({
         baseDir,
-        subfolderSegments,
+        subfolderSegments: targetSegments,
         files: payloadFiles,
       });
       if (res?.ok && res.savedDir) {
         return {
           savedToFolder: true,
           folderDisplay: res.savedDir,
-          fileCount: res.fileCount ?? files.length,
+          fileCount: res.fileCount ?? workingFiles.length,
           fallbackDownloaded: false,
+          savedFileNames: workingFiles.map((f) => f.fileName),
+          savedPaths: Array.isArray(res.savedPaths) ? res.savedPaths : [],
         };
       }
     } catch {
@@ -201,25 +358,112 @@ export async function exportFilesToOutputFolder(params: {
     try {
       const granted = await ensureReadWritePermission(handle);
       if (granted) {
-        let dir = handle;
-        for (const seg of subfolderSegments) {
-          const cleanSeg = seg.replace(/[<>:"/\\|?*]+/g, '_').trim();
-          if (cleanSeg) {
-            dir = await dir.getDirectoryHandle(cleanSeg, { create: true });
+        const resolveDir = async (segs: string[], create: boolean) => {
+          let cur = handle;
+          for (const seg of segs) {
+            const cleanSeg = sanitizeFolderSegment(seg);
+            if (cleanSeg) {
+              cur = await cur.getDirectoryHandle(cleanSeg, { create });
+            }
+          }
+          return cur;
+        };
+
+        if (!checkedDisk) {
+          checkedDisk = true;
+          let existingDir: FileSystemDirectoryHandle | null = null;
+          try {
+            existingDir = await resolveDir(targetSegments, false);
+          } catch {
+            existingDir = null;
+          }
+
+          if (existingDir) {
+            const allFilesLower = new Set<string>();
+            const listDir = targetSegments.length >= 2
+              ? await resolveDir(targetSegments.slice(0, -1), false).catch(() => handle)
+              : existingDir;
+            const siblingDirs: string[] = [];
+
+            const iterFiles = existingDir as FileSystemDirectoryHandle & {
+              keys?: () => AsyncIterable<string>;
+            };
+            if (typeof iterFiles.keys === 'function') {
+              try {
+                for await (const entryName of iterFiles.keys()) {
+                  allFilesLower.add(entryName.toLowerCase());
+                }
+              } catch {
+                // ignore
+              }
+            }
+
+            const iterSiblings = listDir as FileSystemDirectoryHandle & {
+              values?: () => AsyncIterable<FileSystemHandle>;
+            };
+            if (typeof iterSiblings.values === 'function') {
+              try {
+                for await (const entry of iterSiblings.values()) {
+                  if (entry.kind === 'directory') siblingDirs.push(entry.name);
+                }
+              } catch {
+                // ignore
+              }
+            }
+
+            const existingList: string[] = [];
+            for (const f of workingFiles) {
+              if (allFilesLower.has(f.fileName.toLowerCase())) {
+                existingList.push(f.fileName);
+                continue;
+              }
+              try {
+                await existingDir.getFileHandle(f.fileName, { create: false });
+                existingList.push(f.fileName);
+              } catch {
+                // file does not exist yet
+              }
+            }
+
+            if (existingList.length > 0) {
+              const subDisplay = targetSegments.filter(Boolean).join('\\');
+              const resolved = await resolveFolderConflict({
+                subfolderSegments: targetSegments,
+                parentLabel: subDisplay ? `${handle.name}\\${subDisplay}` : handle.name,
+                duplicateFileNames: existingList,
+                existingFolderNames: siblingDirs,
+              });
+              if (resolved.cancelled) {
+                return {
+                  savedToFolder: false,
+                  folderDisplay: subDisplay ? `${handle.name}\\${subDisplay}` : handle.name,
+                  fileCount: 0,
+                  fallbackDownloaded: false,
+                  cancelled: true,
+                  savedFileNames: [],
+                };
+              }
+              targetSegments = resolved.subfolderSegments;
+            }
           }
         }
-        for (const f of files) {
+
+        const dir = await resolveDir(targetSegments, true);
+        const subDisplay = targetSegments.filter(Boolean).join('\\');
+        const folderLabel = subDisplay ? `${handle.name}\\${subDisplay}` : handle.name;
+
+        for (const f of workingFiles) {
           const fileHandle = await dir.getFileHandle(f.fileName, { create: true });
           const writable = await fileHandle.createWritable();
           await writable.write(f.blob);
           await writable.close();
         }
-        const subDisplay = subfolderSegments.filter(Boolean).join('\\');
         return {
           savedToFolder: true,
-          folderDisplay: subDisplay ? `${handle.name}\\${subDisplay}` : handle.name,
-          fileCount: files.length,
+          folderDisplay: folderLabel,
+          fileCount: workingFiles.length,
           fallbackDownloaded: false,
+          savedFileNames: workingFiles.map((f) => f.fileName),
         };
       }
     } catch {
@@ -227,16 +471,49 @@ export async function exportFilesToOutputFolder(params: {
     }
   }
 
+  // Fallback duplicate check against generated history when no local disk folder is bound (e.g. Web Preview)
+  if (!checkedDisk) {
+    const historyLower = getHistoryFileNamesLower();
+    const existingList = workingFiles
+      .map((f) => f.fileName)
+      .filter((name) => historyLower.has(name.toLowerCase()));
+    if (existingList.length > 0) {
+      const subDisplay = targetSegments.filter(Boolean).join('\\');
+      const folderLabel = subDisplay ? `${configuredPath}\\${subDisplay}` : configuredPath;
+      const resolved = await resolveFolderConflict({
+        subfolderSegments: targetSegments,
+        parentLabel: folderLabel,
+        duplicateFileNames: existingList,
+        existingFolderNames: [],
+      });
+      if (resolved.cancelled) {
+        return {
+          savedToFolder: false,
+          folderDisplay: folderLabel,
+          fileCount: 0,
+          fallbackDownloaded: false,
+          cancelled: true,
+          savedFileNames: [],
+        };
+      }
+      targetSegments = resolved.subfolderSegments;
+    }
+  }
+
+  const finalSubDisplay = targetSegments.filter(Boolean).join('\\');
+  const finalFolderDisplay = finalSubDisplay ? `${configuredPath}\\${finalSubDisplay}` : configuredPath;
+
   if (!downloadFallback) {
     return {
       savedToFolder: false,
-      folderDisplay: configuredPath,
+      folderDisplay: finalFolderDisplay,
       fileCount: 0,
       fallbackDownloaded: false,
+      savedFileNames: workingFiles.map((f) => f.fileName),
     };
   }
 
-  const downloadList = fallbackFiles ?? files;
+  const downloadList = fallbackFiles ? fallbackFiles : workingFiles;
   downloadList.forEach((f, idx) => {
     setTimeout(() => {
       triggerBlobDownload(f.blob, f.fileName);
@@ -245,8 +522,9 @@ export async function exportFilesToOutputFolder(params: {
 
   return {
     savedToFolder: false,
-    folderDisplay: configuredPath,
+    folderDisplay: finalFolderDisplay,
     fileCount: downloadList.length,
     fallbackDownloaded: true,
+    savedFileNames: downloadList.map((f) => f.fileName),
   };
 }

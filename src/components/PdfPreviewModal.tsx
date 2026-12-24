@@ -4,10 +4,17 @@ import { GeneratedFilePayload, triggerBlobDownload } from '../utils/wesmGenerato
 
 interface PdfPreviewModalProps {
   file: GeneratedFilePayload | null;
+  files?: GeneratedFilePayload[];
+  onSelectFile?: (file: GeneratedFilePayload) => void;
   onClose: () => void;
 }
 
-export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({ file, onClose }) => {
+export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
+  file,
+  files,
+  onSelectFile,
+  onClose,
+}) => {
   const [blobUrl, setBlobUrl] = useState<string>('');
 
   useEffect(() => {
@@ -23,6 +30,8 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({ file, onClose 
   }, [file]);
 
   if (!file) return null;
+
+  const pdfList = files && files.length > 1 ? files : null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs animate-fade-in">
@@ -68,6 +77,32 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({ file, onClose 
             </button>
           </div>
         </div>
+
+        {pdfList && onSelectFile && (
+          <div
+            className="flex shrink-0 items-center gap-2 overflow-x-auto border-b px-5 py-2"
+            style={{ borderColor: 'var(--theme-border)', backgroundColor: 'var(--theme-panel)' }}
+          >
+            {pdfList.map((item) => {
+              const active = item.fileName === file.fileName;
+              return (
+                <button
+                  key={item.fileName}
+                  type="button"
+                  onClick={() => onSelectFile(item)}
+                  className="shrink-0 truncate rounded-xl border px-3 py-1 text-[11px] font-bold transition-colors"
+                  style={{
+                    backgroundColor: active ? 'var(--theme-acc1)' : 'var(--theme-input)',
+                    borderColor: active ? 'var(--theme-acc1)' : 'var(--theme-border)',
+                    color: active ? '#fff' : 'var(--theme-text)',
+                  }}
+                >
+                  {item.fileName}
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         <div className="flex-1 bg-slate-900">
           {blobUrl ? (

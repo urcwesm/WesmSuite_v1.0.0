@@ -1207,6 +1207,109 @@ async function renderWorksheetToCanvas(params: {
   };
 }
 
+export interface SheetPagePreview {
+  pageNumber: number;
+  sheetName: string;
+  imageDataUrl: string;
+  pageWidthPt: number;
+  pageHeightPt: number;
+  anchorXPt: number;
+  anchorYPt: number;
+  sheetScale: number;
+  isSignatureTarget: boolean;
+}
+
+/**
+ * Renders all template sheets matching the exported PDF page order.
+ * Leaves the dynamic signature excluded so SignaturePositionModal overlays it live on the target page.
+ */
+export async function renderOoxmlAllSheetPreviews(params: {
+  xlsxBytes: Uint8Array;
+  mode: 'ser' | 'wer';
+}): Promise<SheetPagePreview[]> {
+  const { xlsxBytes, mode } = params;
+  const zip = await JSZip.loadAsync(xlsxBytes);
+
+  const specs =
+    mode === 'ser'
+      ? [
+          {
+            sheetName: 'Annex C-2 Significant Event Report',
+            sheetPath: 'xl/worksheets/sheet2.xml',
+            maxColCount: 7,
+            minRowCount: 36,
+            maxRowCap: 40,
+            anchorRowZero: 31,
+            isSignatureTarget: true,
+          },
+        ]
+      : [
+          {
+            sheetName: 'Outage State',
+            sheetPath: 'xl/worksheets/sheet1.xml',
+            maxColCount: 10,
+            minRowCount: 36,
+            maxRowCap: 40,
+            anchorRowZero: 0,
+            isSignatureTarget: false,
+          },
+          {
+            sheetName: 'Derated State',
+            sheetPath: 'xl/worksheets/sheet2.xml',
+            maxColCount: 14,
+            minRowCount: 56,
+            maxRowCap: 56,
+            anchorRowZero: 0,
+            isSignatureTarget: false,
+          },
+          {
+            sheetName: 'Reserve Shutdown State',
+            sheetPath: 'xl/worksheets/sheet3.xml',
+            maxColCount: 8,
+            minRowCount: 48,
+            maxRowCap: 48,
+            anchorRowZero: 0,
+            isSignatureTarget: false,
+          },
+          {
+            sheetName: 'Weekly Actual Generation',
+            sheetPath: 'xl/worksheets/sheet4.xml',
+            maxColCount: 6,
+            minRowCount: 20,
+            maxRowCap: 24,
+            anchorRowZero: 16,
+            isSignatureTarget: true,
+          },
+        ];
+
+  const pages: SheetPagePreview[] = [];
+  for (let i = 0; i < specs.length; i++) {
+    const spec = specs[i];
+    const rendered = await renderWorksheetToCanvas({
+      zip,
+      sheetPath: spec.sheetPath,
+      maxColCount: spec.maxColCount,
+      minRowCount: spec.minRowCount,
+      maxRowCap: spec.maxRowCap,
+      anchorRowZero: spec.anchorRowZero,
+      includeSignature: false,
+      dpiScale: 2,
+    });
+    pages.push({
+      pageNumber: i + 1,
+      sheetName: spec.sheetName,
+      imageDataUrl: rendered.imageDataUrl,
+      pageWidthPt: rendered.pageWidthPt,
+      pageHeightPt: rendered.pageHeightPt,
+      anchorXPt: rendered.anchorXPt,
+      anchorYPt: rendered.anchorYPt,
+      sheetScale: rendered.sheetScale,
+      isSignatureTarget: spec.isSignatureTarget,
+    });
+  }
+  return pages;
+}
+
 /**
  * Instant client-side OOXML worksheet preview matching the actual SER / WER template layout.
  * Leaves the signature layer excluded because SignaturePositionModal overlays the draggable image live.
@@ -1240,15 +1343,19 @@ export async function renderOoxmlSheetPreview(params: {
   };
 }
 
-/**
- * Browser fallback PDF exporter that renders the actual filled Excel template worksheets
- * (including embedded logos and e-signatures) into an A4 PDF when neither LibreOffice nor
- * Microsoft Excel is available on the server host.
- */
-export async function renderOoxmlWorkbookToPdfBytes(params: {
+export interface WorkbookPageAnchor {
+  pageNumber: number;
+  pageWidthPt: number;
+  pageHeightPt: number;
+  anchorXPt: number;
+  anchorYPt: number;
+  isSignatureTarget: boolean;
+}
+
+export async function renderOoxmlWorkbookWithAnchors(params: {
   xlsxBytes: Uint8Array;
   mode: 'ser' | 'wer';
-}): Promise<Uint8Array> {
+}): Promise<{ pdfBytes: Uint8Array; anchors: WorkbookPageAnchor[] }> {
   const { xlsxBytes, mode } = params;
   const zip = await JSZip.loadAsync(xlsxBytes);
 
@@ -1261,6 +1368,7 @@ export async function renderOoxmlWorkbookToPdfBytes(params: {
             minRowCount: 36,
             maxRowCap: 40,
             anchorRowZero: 31,
+            isSignatureTarget: true,
           },
         ]
       : [
@@ -1270,6 +1378,7 @@ export async function renderOoxmlWorkbookToPdfBytes(params: {
             minRowCount: 36,
             maxRowCap: 40,
             anchorRowZero: 0,
+            isSignatureTarget: false,
           },
           {
             sheetPath: 'xl/worksheets/sheet2.xml',
@@ -1277,6 +1386,7 @@ export async function renderOoxmlWorkbookToPdfBytes(params: {
             minRowCount: 56,
             maxRowCap: 56,
             anchorRowZero: 0,
+            isSignatureTarget: false,
           },
           {
             sheetPath: 'xl/worksheets/sheet3.xml',
@@ -1284,6 +1394,7 @@ export async function renderOoxmlWorkbookToPdfBytes(params: {
             minRowCount: 48,
             maxRowCap: 48,
             anchorRowZero: 0,
+            isSignatureTarget: false,
           },
           {
             sheetPath: 'xl/worksheets/sheet4.xml',
@@ -1291,6 +1402,7 @@ export async function renderOoxmlWorkbookToPdfBytes(params: {
             minRowCount: 20,
             maxRowCap: 24,
             anchorRowZero: 16,
+            isSignatureTarget: true,
           },
         ];
 
@@ -1301,6 +1413,7 @@ export async function renderOoxmlWorkbookToPdfBytes(params: {
     compress: true,
   });
 
+  const anchors: WorkbookPageAnchor[] = [];
   for (let i = 0; i < sheets.length; i++) {
     const spec = sheets[i];
     const rendered = await renderWorksheetToCanvas({
@@ -1326,7 +1439,31 @@ export async function renderOoxmlWorkbookToPdfBytes(params: {
       undefined,
       'FAST'
     );
+    anchors.push({
+      pageNumber: i + 1,
+      pageWidthPt: rendered.pageWidthPt,
+      pageHeightPt: rendered.pageHeightPt,
+      anchorXPt: rendered.anchorXPt,
+      anchorYPt: rendered.anchorYPt,
+      isSignatureTarget: spec.isSignatureTarget,
+    });
   }
 
-  return new Uint8Array(doc.output('arraybuffer'));
+  return {
+    pdfBytes: new Uint8Array(doc.output('arraybuffer')),
+    anchors,
+  };
+}
+
+/**
+ * Browser fallback PDF exporter that renders the actual filled Excel template worksheets
+ * (including embedded logos and e-signatures) into an A4 PDF when neither LibreOffice nor
+ * Microsoft Excel is available on the server host.
+ */
+export async function renderOoxmlWorkbookToPdfBytes(params: {
+  xlsxBytes: Uint8Array;
+  mode: 'ser' | 'wer';
+}): Promise<Uint8Array> {
+  const { pdfBytes } = await renderOoxmlWorkbookWithAnchors(params);
+  return pdfBytes;
 }

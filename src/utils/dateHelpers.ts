@@ -81,3 +81,32 @@ export function getNextTuesdayIso(): string {
   dt.setDate(dt.getDate() - diff);
   return toIsoDate(dt);
 }
+
+export function getTuesdayForWeekIso(iso: string): string {
+  const dt = parseLocalIsoDate(iso);
+  const day = dt.getDay();
+  const diff = day >= 2 ? day - 2 : day + 5;
+  dt.setDate(dt.getDate() - diff);
+  return toIsoDate(dt);
+}
+
+const WEEKDAY_NAMES = [
+  'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday',
+];
+
+const SHORT_MONTH_NAMES = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
+
+export function getWeekdayName(dt: Date): string {
+  return WEEKDAY_NAMES[dt.getDay()] || '';
+}
+
+export function getMonthName(dt: Date): string {
+  return MONTH_NAMES[dt.getMonth()] || '';
+}
+
+export function getShortMonthName(dt: Date): string {
+  return SHORT_MONTH_NAMES[dt.getMonth()] || '';
+}

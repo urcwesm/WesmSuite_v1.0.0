@@ -4,11 +4,14 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import nodeFs from 'node:fs';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import JSZip from 'jszip';
+
+const MPI_BRIDGE_PORT = 47821;
 
 try {
   if (process.stdout) process.stdout.on('error', () => {});
@@ -85,21 +88,30 @@ async function convertXlsxViaExcelCom(xlsxPath: string, pdfPath: string): Promis
     "$ErrorActionPreference = 'Stop'",
     '$excel = $null',
     '$wb = $null',
+    '$hiderLoaded = $false',
     'try {',
+    '  try {',
+    `    Add-Type -TypeDefinition @'\nusing System;\nusing System.Runtime.InteropServices;\nusing System.Threading;\npublic static class ExcelDlgHider {\n  private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);\n  [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);\n  [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);\n  [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);\n  [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);\n  private static volatile bool _stop = false;\n  private static Thread _thread = null;\n  public static void Start(long hwnd) {\n    uint xlPid = 0;\n    GetWindowThreadProcessId(new IntPtr(hwnd), out xlPid);\n    if (xlPid == 0) return;\n    _stop = false;\n    _thread = new Thread(() => {\n      while (!_stop) {\n        try {\n          EnumWindows((h, lp) => {\n            uint pid = 0;\n            GetWindowThreadProcessId(h, out pid);\n            if (pid == xlPid && IsWindowVisible(h)) { ShowWindow(h, 0); }\n            return true;\n          }, IntPtr.Zero);\n        } catch {}\n        Thread.Sleep(25);\n      }\n    });\n    _thread.IsBackground = true;\n    _thread.Start();\n  }\n  public static void Stop() {\n    _stop = true;\n    try { if (_thread != null) _thread.Join(200); } catch {}\n    _thread = null;\n  }\n}\n'@ -ErrorAction Stop`,
+    '    $hiderLoaded = $true',
+    '  } catch {}',
     '  $excel = New-Object -ComObject Excel.Application',
     '  $excel.Visible = $false',
     '  $excel.DisplayAlerts = $false',
     '  $excel.ScreenUpdating = $false',
     '  $excel.EnableEvents = $false',
+    '  $excel.Interactive = $false',
+    '  $excel.DisplayStatusBar = $false',
+    '  if ($hiderLoaded) { try { [ExcelDlgHider]::Start([long]$excel.Hwnd) } catch {} }',
     `  $wb = $excel.Workbooks.Open('${escXlsx}', 0, $true)`,
     `  $wb.ExportAsFixedFormat(0, '${escPdf}')`,
     '} finally {',
+    '  if ($hiderLoaded) { try { [ExcelDlgHider]::Stop() } catch {} }',
     '  if ($wb -ne $null) { try { $wb.Close($false) } catch {} ; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($wb) }',
     '  if ($excel -ne $null) { try { $excel.Quit() } catch {} ; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($excel) }',
     '  [GC]::Collect()',
     '  [GC]::WaitForPendingFinalizers()',
     '}',
-  ].join('; ');
+  ].join('\n');
 
   await execFileAsync(
     'powershell.exe',
@@ -263,6 +275,408 @@ async function createApp(options: StartServerOptions = {}) {
     res.json({ ok: true, desktop: isDesktop });
   });
 
+  // Mouse-proof Firefox MPI Bridge (in-memory state, loopback/moz-extension CORS only)
+  const mpiBridgeState: {
+    lastHeartbeatAt: number;
+    mpiTabOpen: boolean;
+    tabTitle: string;
+    tabUrl: string;
+    extensionVersion: string;
+    pendingJob: {
+      jobId: string;
+      fileName: string;
+      xmlText: string;
+      targetDate: string;
+      createdAt: number;
+      dispatchedAt?: number;
+    } | null;
+    results: Map<
+      string,
+      {
+        jobId: string;
+        ok: boolean;
+        code: string;
+        message: string;
+        fileName: string;
+        finishedAt: number;
+      }
+    >;
+    pendingScrapeJob: {
+      jobId: string;
+      mode?: 'full' | 'compliance';
+      loadIfNeeded?: boolean;
+      refreshCompliance?: boolean;
+      switchToCompliance?: boolean;
+      allowFrameRetry?: boolean;
+      targetDate?: string;
+      targetTime?: string;
+      activateTabTitle?: string;
+      targetBrowserTabId?: number;
+      createdAt: number;
+      dispatchedAt?: number;
+    } | null;
+    scrapeResults: Map<string, any>;
+    latestScrapeData: any | null;
+  } = {
+    lastHeartbeatAt: 0,
+    mpiTabOpen: false,
+    tabTitle: '',
+    tabUrl: '',
+    extensionVersion: '',
+    pendingJob: null,
+    results: new Map(),
+    pendingScrapeJob: null,
+    scrapeResults: new Map(),
+    latestScrapeData: null,
+  };
+
+  const applyBridgeCors = (req: Request, res: Response) => {
+    const origin = String(req.headers.origin || '');
+    if (
+      origin &&
+      (origin.startsWith('moz-extension://') ||
+        /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin))
+    ) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+    }
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  };
+
+  app.options('/api/mpi-bridge/*', (req: Request, res: Response) => {
+    applyBridgeCors(req, res);
+    res.status(204).end();
+  });
+
+  app.post('/api/mpi-bridge/heartbeat', (req: Request, res: Response) => {
+    applyBridgeCors(req, res);
+    mpiBridgeState.lastHeartbeatAt = Date.now();
+    mpiBridgeState.mpiTabOpen = Boolean(req.body?.mpiTabOpen);
+    mpiBridgeState.tabTitle =
+      typeof req.body?.tabTitle === 'string' ? req.body.tabTitle.slice(0, 300) : '';
+    mpiBridgeState.tabUrl =
+      typeof req.body?.tabUrl === 'string' ? req.body.tabUrl.slice(0, 500) : '';
+    mpiBridgeState.extensionVersion =
+      typeof req.body?.version === 'string' ? req.body.version.slice(0, 32) : '';
+
+    let jobToSend = null;
+    if (mpiBridgeState.pendingJob) {
+      const age = Date.now() - mpiBridgeState.pendingJob.createdAt;
+      if (age > 30000) {
+        mpiBridgeState.pendingJob = null;
+      } else if (!mpiBridgeState.pendingJob.dispatchedAt) {
+        mpiBridgeState.pendingJob.dispatchedAt = Date.now();
+        jobToSend = {
+          jobId: mpiBridgeState.pendingJob.jobId,
+          fileName: mpiBridgeState.pendingJob.fileName,
+          xmlText: mpiBridgeState.pendingJob.xmlText,
+          targetDate: mpiBridgeState.pendingJob.targetDate,
+        };
+      }
+    }
+
+    let scrapeJobToSend = null;
+    if (mpiBridgeState.pendingScrapeJob) {
+      const age = Date.now() - mpiBridgeState.pendingScrapeJob.createdAt;
+      if (age > 25000) {
+        mpiBridgeState.pendingScrapeJob = null;
+      } else if (!mpiBridgeState.pendingScrapeJob.dispatchedAt) {
+        mpiBridgeState.pendingScrapeJob.dispatchedAt = Date.now();
+        scrapeJobToSend = {
+          jobId: mpiBridgeState.pendingScrapeJob.jobId,
+          mode: mpiBridgeState.pendingScrapeJob.mode,
+          loadIfNeeded: mpiBridgeState.pendingScrapeJob.loadIfNeeded,
+          refreshCompliance: mpiBridgeState.pendingScrapeJob.refreshCompliance,
+          switchToCompliance: Boolean(mpiBridgeState.pendingScrapeJob.switchToCompliance),
+          allowFrameRetry: mpiBridgeState.pendingScrapeJob.allowFrameRetry !== false,
+          targetDate: mpiBridgeState.pendingScrapeJob.targetDate,
+          targetTime: mpiBridgeState.pendingScrapeJob.targetTime,
+          activateTabTitle: mpiBridgeState.pendingScrapeJob.activateTabTitle,
+          targetBrowserTabId: mpiBridgeState.pendingScrapeJob.targetBrowserTabId,
+        };
+      }
+    }
+
+    res.json({ ok: true, pendingJob: jobToSend, pendingScrapeJob: scrapeJobToSend });
+  });
+
+  app.get('/api/mpi-bridge/status', (req: Request, res: Response) => {
+    applyBridgeCors(req, res);
+    const connected = Date.now() - mpiBridgeState.lastHeartbeatAt < 4500;
+    res.json({
+      ok: true,
+      connected,
+      mpiTabOpen: connected && mpiBridgeState.mpiTabOpen,
+      tabTitle: connected ? mpiBridgeState.tabTitle : '',
+      extensionVersion: connected ? mpiBridgeState.extensionVersion : '',
+      bridgePort: MPI_BRIDGE_PORT,
+    });
+  });
+
+  app.post('/api/mpi-bridge/enqueue', (req: Request, res: Response) => {
+    applyBridgeCors(req, res);
+    const connected = Date.now() - mpiBridgeState.lastHeartbeatAt < 4500;
+    if (!connected) {
+      res.status(409).json({
+        ok: false,
+        code: 'EXTENSION_NOT_CONNECTED',
+        title: 'Firefox Extension Not Connected',
+        message:
+          'The URC-WESM Firefox MPI Bridge extension is not connected. Click "Firefox Setup" to install or reload it in Firefox.',
+      });
+      return;
+    }
+    if (!mpiBridgeState.mpiTabOpen) {
+      res.status(409).json({
+        ok: false,
+        code: 'MPI_NOT_OPEN',
+        title: 'MPI Window Not Found',
+        message:
+          'No open Firefox window with - MPI - in the title was found. Please open it in Firefox first.',
+      });
+      return;
+    }
+
+    const rawFileName = typeof req.body?.fileName === 'string' ? req.body.fileName.trim() : '';
+    const safeFileName = path
+      .basename(rawFileName || 'nomination.xml')
+      .replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_')
+      .slice(0, 180);
+    const finalFileName = /\.xml$/i.test(safeFileName) ? safeFileName : `${safeFileName}.xml`;
+
+    const xmlText = typeof req.body?.xmlText === 'string' ? req.body.xmlText : '';
+    if (!xmlText.trim() || xmlText.length > 5_000_000) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_XML',
+        title: 'Invalid XML Payload',
+        message: 'XML content is empty or exceeds the 5 MB safety limit.',
+      });
+      return;
+    }
+
+    const targetDate =
+      typeof req.body?.targetDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.targetDate)
+        ? req.body.targetDate
+        : '';
+
+    const jobId = randomUUID();
+    mpiBridgeState.pendingJob = {
+      jobId,
+      fileName: finalFileName,
+      xmlText,
+      targetDate,
+      createdAt: Date.now(),
+    };
+
+    res.json({ ok: true, jobId, fileName: finalFileName });
+  });
+
+  app.post('/api/mpi-bridge/result', (req: Request, res: Response) => {
+    applyBridgeCors(req, res);
+    const jobId = typeof req.body?.jobId === 'string' ? req.body.jobId.trim() : '';
+    if (!jobId) {
+      res.status(400).json({ ok: false, error: 'Missing jobId.' });
+      return;
+    }
+    const resultObj = {
+      jobId,
+      ok: Boolean(req.body?.ok),
+      code: typeof req.body?.code === 'string' ? req.body.code.slice(0, 64) : '',
+      message: typeof req.body?.message === 'string' ? req.body.message.slice(0, 500) : '',
+      fileName: typeof req.body?.fileName === 'string' ? req.body.fileName.slice(0, 180) : '',
+      finishedAt: Date.now(),
+    };
+    mpiBridgeState.results.set(jobId, resultObj);
+    if (mpiBridgeState.results.size > 20) {
+      const oldestKey = mpiBridgeState.results.keys().next().value;
+      if (oldestKey) mpiBridgeState.results.delete(oldestKey);
+    }
+    if (mpiBridgeState.pendingJob?.jobId === jobId) {
+      mpiBridgeState.pendingJob = null;
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/mpi-bridge/result/:jobId', (req: Request, res: Response) => {
+    applyBridgeCors(req, res);
+    const jobId = String(req.params.jobId || '').trim();
+    const result = mpiBridgeState.results.get(jobId);
+    if (!result) {
+      res.json({ ok: true, pending: true });
+      return;
+    }
+    res.json({ ok: true, pending: false, result });
+  });
+
+  app.post('/api/mpi-bridge/scrape-enqueue', (req: Request, res: Response) => {
+    applyBridgeCors(req, res);
+    const connected = Date.now() - mpiBridgeState.lastHeartbeatAt < 4500;
+    if (!connected) {
+      res.status(409).json({
+        ok: false,
+        code: 'EXTENSION_NOT_CONNECTED',
+        message: 'Firefox MPI Bridge extension is not connected.',
+      });
+      return;
+    }
+    const activateTabTitle =
+      typeof req.body?.activateTabTitle === 'string' ? req.body.activateTabTitle.trim().slice(0, 60) : '';
+    const targetBrowserTabId =
+      typeof req.body?.targetBrowserTabId === 'number' && Number.isFinite(req.body.targetBrowserTabId)
+        ? req.body.targetBrowserTabId
+        : undefined;
+
+    const mode = req.body?.mode === 'compliance' ? 'compliance' : 'full';
+    const loadIfNeeded = Boolean(req.body?.loadIfNeeded);
+    const refreshCompliance = Boolean(req.body?.refreshCompliance);
+    const switchToCompliance = Boolean(req.body?.switchToCompliance);
+    const allowFrameRetry = req.body?.allowFrameRetry !== false;
+    const rawTargetDate = typeof req.body?.targetDate === 'string' ? req.body.targetDate.trim() : '';
+    const targetDate = /^\d{4}-\d{2}-\d{2}$/.test(rawTargetDate) ? rawTargetDate : '';
+    const rawTargetTime = typeof req.body?.targetTime === 'string' ? req.body.targetTime.trim() : '';
+    const targetTime = /^(?:[01]\d|2[0-3]):[0-5]\d$|^24:00$/.test(rawTargetTime) ? rawTargetTime : '';
+
+    const jobId = randomUUID();
+    mpiBridgeState.pendingScrapeJob = {
+      jobId,
+      mode,
+      loadIfNeeded,
+      refreshCompliance,
+      switchToCompliance,
+      allowFrameRetry,
+      targetDate: targetDate || undefined,
+      targetTime: targetTime || undefined,
+      activateTabTitle: activateTabTitle || undefined,
+      targetBrowserTabId,
+      createdAt: Date.now(),
+    };
+    res.json({ ok: true, jobId });
+  });
+
+  app.post('/api/mpi-bridge/scrape-result', (req: Request, res: Response) => {
+    applyBridgeCors(req, res);
+    const jobId = typeof req.body?.jobId === 'string' ? req.body.jobId.trim() : '';
+    if (!jobId) {
+      res.status(400).json({ ok: false, error: 'Missing jobId.' });
+      return;
+    }
+    const rawSwitchDebug = req.body?.switchDebug;
+    const switchDebug =
+      rawSwitchDebug && typeof rawSwitchDebug === 'object'
+        ? {
+            foundComplianceTab: Boolean(rawSwitchDebug.foundComplianceTab),
+            attemptedSwitch: Boolean(rawSwitchDebug.attemptedSwitch),
+            compTabTag:
+              typeof rawSwitchDebug.compTabTag === 'string' ? rawSwitchDebug.compTabTag.slice(0, 40) : '',
+            compTabId:
+              typeof rawSwitchDebug.compTabId === 'string' ? rawSwitchDebug.compTabId.slice(0, 120) : '',
+            compTabClass:
+              typeof rawSwitchDebug.compTabClass === 'string' ? rawSwitchDebug.compTabClass.slice(0, 160) : '',
+            frameCount:
+              typeof rawSwitchDebug.frameCount === 'number' && Number.isFinite(rawSwitchDebug.frameCount)
+                ? rawSwitchDebug.frameCount
+                : 0,
+            lastAction:
+              typeof rawSwitchDebug.lastAction === 'string' ? rawSwitchDebug.lastAction.slice(0, 120) : '',
+          }
+        : null;
+    const payload = {
+      jobId,
+      ok: Boolean(req.body?.ok),
+      mode: req.body?.mode === 'compliance' ? 'compliance' : 'full',
+      message: typeof req.body?.message === 'string' ? req.body.message.slice(0, 400) : '',
+      capturedAt: typeof req.body?.capturedAt === 'string' ? req.body.capturedAt : new Date().toISOString(),
+      compliancePoints: Array.isArray(req.body?.compliancePoints)
+        ? req.body.compliancePoints.slice(0, 350)
+        : [],
+      complianceColumns: req.body?.complianceColumns || null,
+      complianceAvailable: Boolean(req.body?.complianceAvailable),
+      isComplianceSelected: Boolean(req.body?.isComplianceSelected),
+      method: typeof req.body?.method === 'string' ? req.body.method.slice(0, 40) : '',
+      switchDebug,
+      sourceTabTitle:
+        typeof req.body?.sourceTabTitle === 'string' ? req.body.sourceTabTitle.slice(0, 200) : '',
+      sourceTabUrl:
+        typeof req.body?.sourceTabUrl === 'string' ? req.body.sourceTabUrl.slice(0, 400) : '',
+      activePortalTab:
+        typeof req.body?.activePortalTab === 'string' ? req.body.activePortalTab.slice(0, 80) : '',
+      appliedDate:
+        typeof req.body?.appliedDate === 'string' ? req.body.appliedDate.slice(0, 40) : '',
+      appliedMarketEndTime:
+        typeof req.body?.appliedMarketEndTime === 'string'
+          ? req.body.appliedMarketEndTime.slice(0, 40)
+          : '',
+      browserTabs: Array.isArray(req.body?.browserTabs) ? req.body.browserTabs.slice(0, 10) : [],
+    };
+    mpiBridgeState.scrapeResults.set(jobId, payload);
+    if (payload.ok) {
+      mpiBridgeState.latestScrapeData = payload;
+    }
+    if (mpiBridgeState.scrapeResults.size > 15) {
+      const oldestKey = mpiBridgeState.scrapeResults.keys().next().value;
+      if (oldestKey) mpiBridgeState.scrapeResults.delete(oldestKey);
+    }
+    if (mpiBridgeState.pendingScrapeJob?.jobId === jobId) {
+      mpiBridgeState.pendingScrapeJob = null;
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/mpi-bridge/scrape-result/:jobId', (req: Request, res: Response) => {
+    applyBridgeCors(req, res);
+    const jobId = String(req.params.jobId || '').trim();
+    const result = mpiBridgeState.scrapeResults.get(jobId);
+    if (!result) {
+      res.json({ ok: true, pending: true });
+      return;
+    }
+    res.json({ ok: true, pending: false, result });
+  });
+
+  app.get('/api/download-firefox-extension', async (_req: Request, res: Response) => {
+    try {
+      const candidateDirs = [
+        ...(options.distDir ? [path.join(options.distDir, 'firefox-extension')] : []),
+        path.resolve(process.cwd(), 'dist/firefox-extension'),
+        path.resolve(process.cwd(), 'public/firefox-extension'),
+      ];
+      let extDir = '';
+      for (const c of candidateDirs) {
+        if (nodeFs.existsSync(path.join(c, 'manifest.json'))) {
+          extDir = c;
+          break;
+        }
+      }
+      if (!extDir) {
+        res.status(404).json({ error: 'Firefox extension files were not found.' });
+        return;
+      }
+
+      const files = await fs.readdir(extDir);
+      const zip = new JSZip();
+      for (const file of files) {
+        const filePath = path.join(extDir, file);
+        const stat = await fs.stat(filePath);
+        if (stat.isFile()) {
+          zip.file(file, await fs.readFile(filePath));
+        }
+      }
+
+      const zipBuf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader(
+        'Content-Disposition',
+        'attachment; filename="URC-WESM-Firefox-MPI-Bridge.zip"'
+      );
+      res.send(zipBuf);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to package Firefox extension.';
+      res.status(500).json({ error: msg });
+    }
+  });
+
   app.post('/api/exit-desktop-app', (_req: Request, res: Response) => {
     if (!isDesktop) {
       res.status(403).json({ error: 'Only available in standalone desktop mode.' });
@@ -275,6 +689,16 @@ async function createApp(options: StartServerOptions = {}) {
   });
 
   const releaseCache = new Map<string, { ts: number; data: unknown }>();
+  const rateLimitUntil = new Map<string, number>();
+  const inFlightRelease = new Map<
+    string,
+    Promise<{ status: number; data?: unknown; error?: string }>
+  >();
+
+  const RELEASE_CACHE_TTL_MS = 5 * 60_000;
+  const FRESH_COOLDOWN_MS = 30_000;
+  const RATE_LIMIT_BACKOFF_MS = 10 * 60_000;
+
   const decodeXmlEntities = (s: string) =>
     s
       .replace(/&lt;/g, '<')
@@ -297,7 +721,7 @@ async function createApp(options: StartServerOptions = {}) {
 
   app.get('/api/github-latest-release', async (req: Request, res: Response) => {
     const owner = String(req.query.owner || 'urcwesm').trim();
-    const repo = String(req.query.repo || 'wesm-suite').trim();
+    const repo = String(req.query.repo || 'WesmSuite_v1.0.0').trim();
     if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) {
       res.status(400).json({ error: 'Invalid GitHub owner or repository name.' });
       return;
@@ -307,41 +731,78 @@ async function createApp(options: StartServerOptions = {}) {
     const authHeader = String(req.headers.authorization || '').trim();
     const cacheKey = `${owner}/${repo}`;
     const cached = releaseCache.get(cacheKey);
-    if (!fresh && !authHeader && cached && Date.now() - cached.ts < 30_000) {
-      res.json(cached.data);
+    const now = Date.now();
+
+    if (!authHeader && cached) {
+      const age = now - cached.ts;
+      if ((!fresh && age < RELEASE_CACHE_TTL_MS) || age < FRESH_COOLDOWN_MS) {
+        res.json(cached.data);
+        return;
+      }
+    }
+
+    const blockedUntil = rateLimitUntil.get(cacheKey) || 0;
+    if (!authHeader && now < blockedUntil) {
+      if (cached) {
+        res.json(cached.data);
+        return;
+      }
+      res.status(429).json({
+        error: 'GitHub rate limit reached. Please try again in a few minutes.',
+      });
       return;
     }
 
-    try {
-      // Primary: GitHub web redirect + releases.atom feed (bypasses api.github.com 60 req/hr IP rate limit)
-      if (!authHeader) {
-        const latestRedirect = await fetch(
-          `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/latest`,
-          {
-            redirect: 'manual',
-            headers: { 'User-Agent': 'URC-WESM-Suite-Updater' },
+    const fetchLatest = async (): Promise<{ status: number; data?: unknown; error?: string }> => {
+      try {
+        // Primary: GitHub web redirect + releases.atom feed (avoids api.github.com 60 req/hr IP limit)
+        if (!authHeader) {
+          let targetTag = '';
+          let redirectUrl = '';
+          try {
+            const latestRedirect = await fetch(
+              `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/latest`,
+              {
+                redirect: 'manual',
+                headers: { 'User-Agent': 'URC-WESM-Suite-Updater' },
+              }
+            );
+            const location = latestRedirect.headers.get('location') || '';
+            const tagMatch = location.match(/\/releases\/tag\/([^/?#]+)/);
+            if (tagMatch) {
+              targetTag = decodeURIComponent(tagMatch[1]);
+              redirectUrl = `https://github.com/${owner}/${repo}/releases/tag/${encodeURIComponent(targetTag)}`;
+            }
+          } catch {
+            // continue to atom feed
           }
-        );
-        const location = latestRedirect.headers.get('location') || '';
-        const tagMatch = location.match(/\/releases\/tag\/([^/?#]+)/);
 
-        const atomRes = await fetch(
-          `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases.atom`,
-          { headers: { 'User-Agent': 'URC-WESM-Suite-Updater' }, cache: 'no-store' }
-        );
-
-        if (atomRes.ok) {
-          const atomXml = await atomRes.text();
-          const entries = Array.from(atomXml.matchAll(/<entry>([\s\S]*?)<\/entry>/g)).map((m) => m[1]);
-          const targetTag = tagMatch ? decodeURIComponent(tagMatch[1]) : '';
-          const matchedEntry =
-            entries.find((e) => targetTag && e.includes(`/releases/tag/${encodeURIComponent(targetTag)}`)) ||
-            entries.find((e) => targetTag && e.includes(`/releases/tag/${targetTag}`)) ||
-            entries[0];
+          let matchedEntry: string | undefined;
+          let atomSawEmpty = false;
+          try {
+            const atomRes = await fetch(
+              `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases.atom`,
+              { headers: { 'User-Agent': 'URC-WESM-Suite-Updater' }, cache: 'no-store' }
+            );
+            if (atomRes.ok) {
+              const atomXml = await atomRes.text();
+              const entries = Array.from(atomXml.matchAll(/<entry>([\s\S]*?)<\/entry>/g)).map((m) => m[1]);
+              matchedEntry =
+                entries.find((e) => targetTag && e.includes(`/releases/tag/${encodeURIComponent(targetTag)}`)) ||
+                entries.find((e) => targetTag && e.includes(`/releases/tag/${targetTag}`)) ||
+                entries[0];
+              if (!matchedEntry && !targetTag) {
+                atomSawEmpty = true;
+              }
+            }
+          } catch {
+            // if targetTag was already found via redirect, we can still proceed below
+          }
 
           if (matchedEntry || targetTag) {
             const linkHref =
               matchedEntry?.match(/<link[^>]+href="([^"]+)"/)?.[1] ||
+              redirectUrl ||
               `https://github.com/${owner}/${repo}/releases/tag/${encodeURIComponent(targetTag)}`;
             const resolvedTag =
               targetTag ||
@@ -352,6 +813,51 @@ async function createApp(options: StartServerOptions = {}) {
             const contentRaw = matchedEntry?.match(/<content[^>]*>([\s\S]*?)<\/content>/)?.[1] || '';
 
             if (resolvedTag) {
+              let parsedAssets: Array<{
+                id: number;
+                name: string;
+                size: number;
+                download_count: number;
+                browser_download_url: string;
+                content_type: string;
+                digest?: string;
+              }> = [];
+              try {
+                const assetsRes = await fetch(
+                  `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/expanded_assets/${encodeURIComponent(resolvedTag)}`,
+                  { headers: { 'User-Agent': 'URC-WESM-Suite-Updater' }, cache: 'no-store' }
+                );
+                if (assetsRes.ok) {
+                  const assetsHtml = await assetsRes.text();
+                  const seenUrls = new Set<string>();
+                  const rows = assetsHtml.split(/<li\b/i);
+                  let idx = 1;
+                  for (const row of rows) {
+                    const hrefMatch = row.match(/href="(\/[^"]+\/releases\/download\/[^"]+)"/i);
+                    if (!hrefMatch) continue;
+                    const relHref = hrefMatch[1];
+                    const fullUrl = `https://github.com${relHref}`;
+                    if (seenUrls.has(fullUrl)) continue;
+                    seenUrls.add(fullUrl);
+                    const fileName = decodeURIComponent((relHref.split('/').pop() || 'asset').split('?')[0]);
+                    const digestMatch = row.match(/sha256:([a-f0-9]{64})/i);
+                    parsedAssets.push({
+                      id: idx++,
+                      name: fileName,
+                      size: 0,
+                      download_count: 0,
+                      browser_download_url: fullUrl,
+                      content_type: fileName.toLowerCase().endsWith('.exe')
+                        ? 'application/vnd.microsoft.portable-executable'
+                        : 'application/octet-stream',
+                      digest: digestMatch ? digestMatch[1].toLowerCase() : undefined,
+                    });
+                  }
+                }
+              } catch {
+                // ignore expanded_assets failure; main release metadata still valid
+              }
+
               const payload = {
                 tag_name: resolvedTag,
                 name: decodeXmlEntities(titleRaw).trim() || resolvedTag,
@@ -359,57 +865,84 @@ async function createApp(options: StartServerOptions = {}) {
                 published_at: updatedRaw.trim(),
                 html_url: linkHref,
                 prerelease: false,
-                assets: [],
+                assets: parsedAssets,
               };
               releaseCache.set(cacheKey, { ts: Date.now(), data: payload });
-              res.json(payload);
-              return;
+              rateLimitUntil.delete(cacheKey);
+              return { status: 200, data: payload };
             }
-          } else {
+          } else if (atomSawEmpty) {
             releaseCache.delete(cacheKey);
-            res.status(404).json({
+            return {
+              status: 404,
               error: `No published GitHub Release found yet in ${owner}/${repo}. Publish a release (e.g. v1.0.0) on GitHub first.`,
-            });
-            return;
+            };
           }
         }
-      }
 
-      // Fallback: GitHub REST API (supports private repos with Bearer token)
-      const apiHeaders: Record<string, string> = {
-        Accept: 'application/vnd.github+json',
-        'User-Agent': 'URC-WESM-Suite-Updater',
-      };
-      if (authHeader) apiHeaders.Authorization = authHeader;
+        // Fallback: GitHub REST API (supports private repos with Bearer token)
+        const apiHeaders: Record<string, string> = {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'URC-WESM-Suite-Updater',
+        };
+        if (authHeader) apiHeaders.Authorization = authHeader;
 
-      const apiRes = await fetch(
-        `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/latest`,
-        { headers: apiHeaders }
-      );
-      if (apiRes.ok) {
-        const data = await apiRes.json();
-        if (!authHeader) releaseCache.set(cacheKey, { ts: Date.now(), data });
-        res.json(data);
-        return;
-      }
+        const apiRes = await fetch(
+          `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/latest`,
+          { headers: apiHeaders }
+        );
+        if (apiRes.ok) {
+          const data = await apiRes.json();
+          if (!authHeader) {
+            releaseCache.set(cacheKey, { ts: Date.now(), data });
+            rateLimitUntil.delete(cacheKey);
+          }
+          return { status: 200, data };
+        }
 
-      if (apiRes.status === 404) {
-        res.status(404).json({
-          error: 'Repository or published GitHub Release not found (404). Check owner/repo or publish a release first.',
-        });
-        return;
+        if (apiRes.status === 404) {
+          return {
+            status: 404,
+            error: 'Repository or published GitHub Release not found (404). Check owner/repo or publish a release first.',
+          };
+        }
+        if (apiRes.status === 403 || apiRes.status === 429) {
+          if (!authHeader) {
+            rateLimitUntil.set(cacheKey, Date.now() + RATE_LIMIT_BACKOFF_MS);
+            if (cached) {
+              return { status: 200, data: cached.data };
+            }
+          }
+          return {
+            status: apiRes.status,
+            error: 'GitHub rate limit reached. Please try again in a few minutes.',
+          };
+        }
+        return { status: apiRes.status, error: `GitHub API error (${apiRes.status})` };
+      } catch (err) {
+        if (cached && !authHeader) {
+          return { status: 200, data: cached.data };
+        }
+        return {
+          status: 502,
+          error: err instanceof Error ? err.message : 'Unable to reach GitHub Releases right now.',
+        };
       }
-      if (apiRes.status === 403 || apiRes.status === 429) {
-        res.status(apiRes.status).json({
-          error: 'GitHub rate limit reached. Please try again in a few minutes.',
-        });
-        return;
-      }
-      res.status(apiRes.status).json({ error: `GitHub API error (${apiRes.status})` });
-    } catch (err) {
-      res.status(502).json({
-        error: err instanceof Error ? err.message : 'Unable to reach GitHub Releases right now.',
+    };
+
+    let task = !authHeader ? inFlightRelease.get(cacheKey) : undefined;
+    if (!task) {
+      task = fetchLatest().finally(() => {
+        if (!authHeader) inFlightRelease.delete(cacheKey);
       });
+      if (!authHeader) inFlightRelease.set(cacheKey, task);
+    }
+
+    const result = await task;
+    if (result.status === 200) {
+      res.json(result.data);
+    } else {
+      res.status(result.status).json({ error: result.error });
     }
   });
 
@@ -698,6 +1231,34 @@ export async function startServer(options: StartServerOptions = {}) {
       const displayHost = host === '0.0.0.0' ? 'localhost' : host;
       const url = `http://${displayHost}:${boundPort}`;
       safeLog(`URC-WESM Suite listening on ${url}`);
+
+      // Expose dedicated loopback bridge listener on 127.0.0.1:47821 in desktop mode
+      if (isEmbeddedElectron && boundPort !== MPI_BRIDGE_PORT) {
+        try {
+          const bridgeSrv = http.createServer(app);
+          let bridgeRetries = 0;
+          const tryListenBridge = () => {
+            try {
+              bridgeSrv.listen(MPI_BRIDGE_PORT, '127.0.0.1', () => {
+                safeLog(`Firefox MPI Bridge listening on http://127.0.0.1:${MPI_BRIDGE_PORT}`);
+              });
+            } catch {}
+          };
+          bridgeSrv.on('error', (err: NodeJS.ErrnoException) => {
+            if (err && err.code === 'EADDRINUSE' && bridgeRetries < 6) {
+              bridgeRetries += 1;
+              setTimeout(tryListenBridge, 400);
+            }
+          });
+          tryListenBridge();
+          srv.on('close', () => {
+            try {
+              bridgeSrv.close();
+            } catch {}
+          });
+        } catch {}
+      }
+
       resolve({ server: srv, port: boundPort, url });
     });
 

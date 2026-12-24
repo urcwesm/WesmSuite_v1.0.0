@@ -1,11 +1,11 @@
-import { GitHubRelease, OtaConfig } from '../types/wesm';
+import { DesktopExecutableInfo, GitHubRelease, OtaConfig } from '../types/wesm';
 import { APP_DEFAULT_VERSION } from '../constants/themes';
 
 const OTA_STORAGE_KEY = 'urc_wesm_ota_config_v1';
 
 export const DEFAULT_OTA_CONFIG: OtaConfig = {
   owner: 'urcwesm',
-  repo: 'wesm-suite',
+  repo: 'WesmSuite_v1.0.0',
   token: '',
   autoCheckEnabled: true,
   checkIntervalMinutes: 15,
@@ -20,7 +20,9 @@ export function loadOtaConfig(): OtaConfig {
     if (!raw) return { ...DEFAULT_OTA_CONFIG };
     const parsed = JSON.parse(raw) as Partial<OtaConfig>;
     const migratedRepo =
-      parsed.repo && parsed.repo !== 'URC-WESM-Suite' ? parsed.repo : 'wesm-suite';
+      parsed.repo && parsed.repo !== 'URC-WESM-Suite' && parsed.repo !== 'wesm-suite'
+        ? parsed.repo
+        : 'WesmSuite_v1.0.0';
     return {
       ...DEFAULT_OTA_CONFIG,
       ...parsed,
@@ -62,6 +64,33 @@ export function isNewerVersion(remoteTag: string, localVersion: string): boolean
   return rPat > lPat;
 }
 
+export function normalizeSha256Digest(digest?: string | null): string {
+  return String(digest || '')
+    .trim()
+    .replace(/^sha256:/i, '')
+    .toLowerCase();
+}
+
+export function isReleaseUpdateAvailable(
+  release: GitHubRelease,
+  localVersion: string,
+  exeInfo?: DesktopExecutableInfo | null
+): boolean {
+  const localSha = normalizeSha256Digest(exeInfo?.sha256);
+  if (localSha && Array.isArray(release.assets) && release.assets.length > 0) {
+    const matchesSameBinary = release.assets.some((asset) => {
+      const assetSha = normalizeSha256Digest(asset.digest);
+      return Boolean(assetSha) && assetSha === localSha;
+    });
+    if (matchesSameBinary) {
+      return false;
+    }
+  }
+
+  const effectiveVersion = exeInfo?.installedTag || localVersion;
+  return isNewerVersion(release.tag_name, effectiveVersion);
+}
+
 export function normalizeRepoInput(input: string): { owner: string; repo: string } | null {
   const trimmed = input
     .trim()
@@ -85,6 +114,39 @@ function buildHeaders(token?: string): HeadersInit {
   return headers;
 }
 
+const RELEASE_CACHE_KEY = 'urc_wesm_latest_release_cache_v1';
+const CLIENT_CACHE_TTL_MS = 5 * 60_000;
+const CLIENT_FRESH_COOLDOWN_MS = 30_000;
+
+interface CachedReleaseEntry {
+  key: string;
+  ts: number;
+  data: GitHubRelease;
+}
+
+function readCachedRelease(key: string): CachedReleaseEntry | null {
+  try {
+    const raw = localStorage.getItem(RELEASE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CachedReleaseEntry;
+    if (parsed?.key === key && parsed?.data?.tag_name && typeof parsed?.ts === 'number') {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedRelease(key: string, data: GitHubRelease): void {
+  try {
+    const entry: CachedReleaseEntry = { key, ts: Date.now(), data };
+    localStorage.setItem(RELEASE_CACHE_KEY, JSON.stringify(entry));
+  } catch {
+    // ignore storage quota error
+  }
+}
+
 export async function fetchLatestGitHubRelease(
   owner: string,
   repo: string,
@@ -97,11 +159,21 @@ export async function fetchLatestGitHubRelease(
     throw new Error('Enter a GitHub repository owner and name first.');
   }
 
+  const cacheKey = `${cleanOwner}/${cleanRepo}`;
+  const hasToken = Boolean(token && token.trim());
+  const cached = !hasToken ? readCachedRelease(cacheKey) : null;
+  if (cached) {
+    const age = Date.now() - cached.ts;
+    if ((!fresh && age < CLIENT_CACHE_TTL_MS) || age < CLIENT_FRESH_COOLDOWN_MS) {
+      return cached.data;
+    }
+  }
+
   // Primary: local backend proxy using GitHub's Atom feed + latest redirect (no 60/hr API rate limit)
   try {
     const headers: Record<string, string> = {};
-    if (token && token.trim()) {
-      headers.Authorization = `Bearer ${token.trim()}`;
+    if (hasToken) {
+      headers.Authorization = `Bearer ${token!.trim()}`;
     }
     const proxyRes = await fetch(
       `/api/github-latest-release?owner=${encodeURIComponent(cleanOwner)}&repo=${encodeURIComponent(cleanRepo)}${fresh ? '&fresh=1' : ''}`,
@@ -109,16 +181,27 @@ export async function fetchLatestGitHubRelease(
     );
     const contentType = proxyRes.headers.get('content-type') || '';
     if (proxyRes.ok && contentType.includes('application/json')) {
-      return (await proxyRes.json()) as GitHubRelease;
+      const data = (await proxyRes.json()) as GitHubRelease;
+      if (!hasToken && data?.tag_name) writeCachedRelease(cacheKey, data);
+      return data;
+    }
+    if (proxyRes.status === 403 || proxyRes.status === 429) {
+      if (cached) return cached.data;
     }
     if (contentType.includes('application/json')) {
       const errBody = (await proxyRes.json().catch(() => null)) as { error?: string } | null;
       if (errBody?.error) {
+        if (cached && /rate limit/i.test(errBody.error)) {
+          return cached.data;
+        }
         throw new Error(errBody.error);
       }
     }
   } catch (err) {
     if (err instanceof Error && !err.message.includes('Failed to fetch')) {
+      if (cached && /rate limit/i.test(err.message)) {
+        return cached.data;
+      }
       throw err;
     }
   }
@@ -137,12 +220,16 @@ export async function fetchLatestGitHubRelease(
     );
     if (listRes.ok) {
       const items = (await listRes.json()) as GitHubRelease[];
-      if (items.length > 0) return items[0];
+      if (items.length > 0) {
+        if (!hasToken && items[0]?.tag_name) writeCachedRelease(cacheKey, items[0]);
+        return items[0];
+      }
     }
     throw new Error('Repository or published GitHub Release not found (404). Check owner/repo or publish a release first.');
   }
 
   if (res.status === 403 || res.status === 429) {
+    if (cached) return cached.data;
     throw new Error('GitHub API rate limit reached for this network. Please wait a few minutes and try again.');
   }
 
@@ -151,7 +238,9 @@ export async function fetchLatestGitHubRelease(
     throw new Error(`GitHub API error (${res.status}): ${errText || res.statusText}`);
   }
 
-  return (await res.json()) as GitHubRelease;
+  const data = (await res.json()) as GitHubRelease;
+  if (!hasToken && data?.tag_name) writeCachedRelease(cacheKey, data);
+  return data;
 }
 
 export async function fetchGitHubReleases(
@@ -224,7 +313,7 @@ export function formatBytes(bytes: number): string {
  */
 export function generatePowerShellOtaModule(owner: string, repo: string, currentVersion: string): string {
   const safeOwner = owner.trim() || 'YOUR_GITHUB_USERNAME';
-  const safeRepo = repo.trim() || 'wesm-suite';
+  const safeRepo = repo.trim() || 'WesmSuite_v1.0.0';
   const safeVer = currentVersion.replace(/^v/i, '') || APP_DEFAULT_VERSION;
 
   return [

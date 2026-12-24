@@ -1,13 +1,13 @@
 @echo off
 setlocal
-TITLE URC-WESM Suite v1.0.0 - Fast Standalone EXE Builder
+TITLE URC-WESM Suite v1.0.5 - Fast Standalone EXE Builder
 COLOR 0A
 cd /d "%~dp0"
 set "IN_ELECTRON=0"
 set "FAILED_STEP="
 
 echo ========================================================
-echo   URC-WESM Suite v1.0.0 - Fast Standalone EXE Builder
+echo   URC-WESM Suite v1.0.5 - Fast Standalone EXE Builder
 echo   Frameless Fixed 1140x780 Window - No Terminal
 echo ========================================================
 echo.
@@ -72,6 +72,7 @@ set "IN_ELECTRON=1"
 
 if not exist "node_modules\electron" goto :INSTALLELECTRON
 if not exist "node_modules\electron-builder" goto :INSTALLELECTRON
+if not exist "node_modules\resedit" goto :INSTALLELECTRON
 goto :RUNBUILDER
 
 :INSTALLELECTRON
@@ -81,6 +82,7 @@ if errorlevel 1 goto :FAIL
 
 :RUNBUILDER
 set "FAILED_STEP=5/5 - electron-builder packaging"
+set "CSC_IDENTITY_AUTO_DISCOVERY=false"
 if exist "dist-exe" rmdir /s /q "dist-exe"
 if exist "node_modules\.bin\electron-builder.cmd" goto :RUNLOCALBUILDER
 call npx --yes electron-builder --win portable --x64 --config.compression=store
