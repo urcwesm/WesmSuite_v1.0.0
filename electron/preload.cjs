@@ -22,6 +22,26 @@ contextBridge.exposeInMainWorld('desktopAPI', {
   openFolder: (folderPath) => ipcRenderer.invoke('desktop:open-folder', folderPath),
   checkExistingFiles: (payload) => ipcRenderer.invoke('desktop:check-existing-files', payload),
   saveFilesToFolder: (payload) => ipcRenderer.invoke('desktop:save-files-to-folder', payload),
+  captureScreen: (payload) => ipcRenderer.invoke('desktop:capture-screen', payload),
+  openComplianceWindow: (payload) => ipcRenderer.invoke('desktop:open-compliance-window', payload),
+  updateComplianceWindow: (payload) => ipcRenderer.invoke('desktop:update-compliance-window', payload),
+  closeComplianceWindow: () => ipcRenderer.invoke('desktop:close-compliance-window'),
+  getComplianceWindowData: () => ipcRenderer.invoke('desktop:get-compliance-window-data'),
+  onComplianceWindowData: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, data) => callback(data);
+    ipcRenderer.on('desktop:compliance-window-data', listener);
+    return () => ipcRenderer.removeListener('desktop:compliance-window-data', listener);
+  },
+  onComplianceWindowClosed: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = () => callback();
+    ipcRenderer.on('desktop:compliance-window-closed', listener);
+    return () => ipcRenderer.removeListener('desktop:compliance-window-closed', listener);
+  },
+  minimizeComplianceWindow: () => ipcRenderer.send('desktop:compliance-window-minimize'),
+  toggleMaximizeComplianceWindow: () => ipcRenderer.invoke('desktop:compliance-window-toggle-maximize'),
+  closeComplianceWindowSelf: () => ipcRenderer.send('desktop:compliance-window-close'),
   selectFile: (payload) => ipcRenderer.invoke('desktop:select-file', payload),
   readFile: (payload) => ipcRenderer.invoke('desktop:read-file', payload),
   selectSerFolder: (payload) => ipcRenderer.invoke('desktop:select-ser-folder', payload),

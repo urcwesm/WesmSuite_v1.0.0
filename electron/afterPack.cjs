@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 function parseVersionParts(versionStr) {
-  const nums = String(versionStr || '1.0.5')
+  const nums = String(versionStr || '1.0.6')
     .replace(/[^0-9.]/g, '')
     .split('.')
     .map((n) => Math.max(0, Math.min(65535, Number.parseInt(n, 10) || 0)));
@@ -39,7 +39,7 @@ exports.default = async function afterPack(context) {
   }
 
   const pkgJson = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
-  const verParts = parseVersionParts(pkgJson.version || '1.0.5');
+  const verParts = parseVersionParts(pkgJson.version || '1.0.6');
   const verTupleStr = verParts.join('.');
 
   const ResEdit = await import('resedit');

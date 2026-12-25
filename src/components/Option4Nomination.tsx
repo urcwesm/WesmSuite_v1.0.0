@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Activity,
   AlertTriangle,
   ArrowDownRight,
   ArrowUpRight,
   Bell,
+  Camera,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Crosshair,
   Download,
@@ -14,12 +17,16 @@ import {
   Folder,
   FolderOpen,
   Info,
+  Layers,
+  LayoutGrid,
   Menu,
   Minus,
+  Move,
   PlugZap,
   Radio,
   RefreshCw,
   RotateCcw,
+  Table2,
   Timer,
   Upload,
   Volume2,
@@ -28,7 +35,12 @@ import {
   XCircle,
 } from 'lucide-react';
 import { GeneratedReportRecord } from '../types/wesm';
-import { getTodayIso, getTomorrowIso } from '../utils/dateHelpers';
+import {
+  formatMmDdYyyyCompact,
+  getTodayIso,
+  getTomorrowIso,
+  parseLocalIsoDate,
+} from '../utils/dateHelpers';
 import {
   compressNominationGrid,
   intervalIndexToLabel,
@@ -38,10 +50,15 @@ import { getOptionLayoutStyle } from '../utils/optionLayoutStyle';
 import { getLayoutProfile } from './DashboardLayouts';
 import { GenerationProgressOverlay } from './GenerationProgressOverlay';
 import { OptionShell } from './OptionShell';
+import {
+  ComplianceIntervalsTable,
+  ComplianceIntervalsWindowPayload,
+} from './ComplianceIntervalsWindow';
 
 interface Option4NominationProps {
   layoutId?: string;
   outputDirectory?: string;
+  isMaximized?: boolean;
   onBack: () => void;
   windowControls?: React.ReactNode;
   onRecordGenerated: (rec: GeneratedReportRecord) => void;
@@ -63,6 +80,7 @@ interface NoticeDialogState {
   title: string;
   message: string;
   variant: 'info' | 'success' | 'warn' | 'error';
+  folderPath?: string;
 }
 
 interface ComplianceDataPoint {
@@ -80,6 +98,7 @@ interface ComplianceScrapePayload {
   mode?: 'full' | 'compliance';
   message?: string;
   capturedAt?: string;
+  loginRequired?: boolean;
   compliancePoints: ComplianceDataPoint[];
   complianceColumns?: {
     intervalHeader?: string;
@@ -125,19 +144,6 @@ function formatIntervalShortLabel(intervalEnd: string): string {
   const m = intervalEnd.match(/(\d{1,2}:\d{2})(?::\d{2})?/);
   if (m) return m[1].padStart(5, '0');
   return intervalEnd;
-}
-
-function isComplianceFlagActive(raw?: string): boolean {
-  const t = String(raw || '').trim();
-  if (!t) return false;
-  const parts = t
-    .split(/\s*\/\s*|\s*,\s*/)
-    .map((p) => p.trim())
-    .filter(Boolean);
-  if (parts.length === 0) return false;
-  return parts.some(
-    (p) => !/^(-|--|n\/?a|no|n|false|0(?:\.0+)?|none|normal|clear|compliant|ok)$/i.test(p)
-  );
 }
 
 function getLocalTodayIso(): string {
@@ -198,20 +204,118 @@ const DAILY_STORAGE_KEY = 'urc_wesm_opt4_daily_v1';
 const DAP_STORAGE_KEY = 'urc_wesm_opt4_dap_v1';
 const ACTIVE_TAB_STORAGE_KEY = 'urc_wesm_opt4_active_tab_v1';
 const RTD_TIMER_ENABLED_STORAGE_KEY = 'urc_wesm_opt4_rtd_timer_enabled_v1';
+const BLOCKS_PANEL_ENABLED_STORAGE_KEY = 'urc_wesm_opt4_blocks_panel_enabled_v1';
+const CLOCK_PANEL_ENABLED_STORAGE_KEY = 'urc_wesm_opt4_clock_panel_enabled_v1';
 const RTD_MODE_STORAGE_KEY = 'urc_wesm_opt4_rtd_mode_v1';
 const RTD_SOUND_STORAGE_KEY = 'urc_wesm_opt4_rtd_sound_v1';
 const COMPLIANCE_AUTOFIT_STORAGE_KEY = 'urc_wesm_opt4_compliance_autofit_v1';
 const COMPLIANCE_RANGE_STORAGE_KEY = 'urc_wesm_opt4_compliance_range_v1';
 const COMPLIANCE_AUTOREFRESH_STORAGE_KEY = 'urc_wesm_opt4_compliance_autorefresh_v1';
 const COMPLIANCE_FILTER_MODE_STORAGE_KEY = 'urc_wesm_opt4_compliance_filter_mode_v1';
+const PANEL_SIZES_STORAGE_KEY = 'urc_wesm_opt4_panel_sizes_v1';
+const MPI_KEEP_ALIVE_INTERVAL_MS = 3 * 60 * 1000;
+const MPI_KEEP_ALIVE_MIN_EXT_VERSION: [number, number, number] = [1, 9, 14];
+const LATEST_FIREFOX_EXT_VERSION: [number, number, number] = [1, 9, 16];
+const LATEST_FIREFOX_EXT_VERSION_STR = '1.9.16';
+// Always defaults to OFF on every fresh app startup (not persisted in localStorage)
+let sessionMpiKeepAliveEnabled = false;
+function isExtVersionAtLeast(ver: string, minParts: [number, number, number]): boolean {
+  const m = String(ver || '').match(/^(\d+)\.(\d+)\.(\d+)/);
+  if (!m) return false;
+  const parts: [number, number, number] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  for (let i = 0; i < 3; i++) {
+    if (parts[i] > minParts[i]) return true;
+    if (parts[i] < minParts[i]) return false;
+  }
+  return true;
+}
 const INTERVAL_HEADERS = ['05', '10', '15', '20', '25', '30', '35', '40', '45', '50', '55', '00'];
 const MAX_MW = 19.7;
+
+const BLOCKS_MIN_H = 110;
+const CLOCK_MIN_H = 110;
+const RTD_MIN_H = 120;
+const BLOCKS_MAX_H = 420;
+const CLOCK_MAX_H = 380;
+const RTD_MAX_H = 420;
+const STACK_GAP_PX = 10;
+const STACK_BOTTOM_HANDLE_PX = 10;
+
+interface Option4PanelSizes {
+  gridWidth?: number;
+  blocksHeight?: number;
+  clockHeight?: number;
+  rtdHeight?: number;
+  stackHeight?: number;
+  // Horizontal telemetry column weights (percentages for Executive / Console layouts)
+  hBlocksPct?: number;
+  hClockPct?: number;
+  hRtdPct?: number;
+  hBlocksClockPct?: number; // 2-column mode (when RTD timer is hidden)
+  // Vertical telemetry stack weights (percentages locked to the bottom of the Cell grid)
+  vBlocksPct?: number;
+  vClockPct?: number;
+  vRtdPct?: number;
+  vBlocksClockPct?: number;
+}
+
+function clampPanelDim(val: unknown, min: number, max: number): number | undefined {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return undefined;
+  return Math.round(Math.max(min, Math.min(max, n)));
+}
+
+function loadSavedPanelSizes(): Option4PanelSizes {
+  try {
+    const raw = localStorage.getItem(PANEL_SIZES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    return {
+      gridWidth: clampPanelDim(parsed.gridWidth, 360, 1500),
+      blocksHeight: clampPanelDim(parsed.blocksHeight, BLOCKS_MIN_H, BLOCKS_MAX_H),
+      clockHeight: clampPanelDim(parsed.clockHeight, CLOCK_MIN_H, CLOCK_MAX_H),
+      rtdHeight: clampPanelDim(parsed.rtdHeight, RTD_MIN_H, RTD_MAX_H),
+      stackHeight: clampPanelDim(parsed.stackHeight, 120, 900),
+      hBlocksPct: clampPanelDim(parsed.hBlocksPct, 18, 64),
+      hClockPct: clampPanelDim(parsed.hClockPct, 18, 64),
+      hRtdPct: clampPanelDim(parsed.hRtdPct, 18, 64),
+      hBlocksClockPct: clampPanelDim(parsed.hBlocksClockPct, 22, 78),
+      vBlocksPct: clampPanelDim(parsed.vBlocksPct, 10, 85),
+      vClockPct: clampPanelDim(parsed.vClockPct, 10, 85),
+      vRtdPct: clampPanelDim(parsed.vRtdPct, 10, 85),
+      vBlocksClockPct: clampPanelDim(parsed.vBlocksClockPct, 12, 88),
+    };
+  } catch {
+    return {};
+  }
+}
 
 type RtdTimingMode = 'plus3' | 'exact';
 
 function loadSavedRtdTimerEnabled(): boolean {
   try {
     const saved = localStorage.getItem(RTD_TIMER_ENABLED_STORAGE_KEY);
+    if (saved === 'off' || saved === 'false') return false;
+    return true; // Default: ON
+  } catch {
+    return true;
+  }
+}
+
+function loadSavedBlocksPanelEnabled(): boolean {
+  try {
+    const saved = localStorage.getItem(BLOCKS_PANEL_ENABLED_STORAGE_KEY);
+    if (saved === 'off' || saved === 'false') return false;
+    return true; // Default: ON
+  } catch {
+    return true;
+  }
+}
+
+function loadSavedClockPanelEnabled(): boolean {
+  try {
+    const saved = localStorage.getItem(CLOCK_PANEL_ENABLED_STORAGE_KEY);
     if (saved === 'off' || saved === 'false') return false;
     return true; // Default: ON
   } catch {
@@ -488,6 +592,7 @@ function loadDapState(): { date: string; grid: number[][] } {
 export const Option4Nomination: React.FC<Option4NominationProps> = ({
   layoutId = 'layout_1',
   outputDirectory = '',
+  isMaximized = false,
   onBack,
   windowControls,
   onRecordGenerated,
@@ -535,8 +640,12 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
     extensionVersion: '',
     bridgePort: 47821,
   });
+  const [bridgeChecked, setBridgeChecked] = useState(false);
   const [showFirefoxSetup, setShowFirefoxSetup] = useState<boolean>(false);
   const [showComplianceGraph, setShowComplianceGraph] = useState<boolean>(false);
+  const [showComplianceIntervalsPopup, setShowComplianceIntervalsPopup] = useState<boolean>(false);
+  const [compliancePopupPos, setCompliancePopupPos] = useState<{ x: number; y: number } | null>(null);
+  const compliancePopupRef = useRef<HTMLDivElement>(null);
   const [complianceLoading, setComplianceLoading] = useState<boolean>(false);
   const [complianceError, setComplianceError] = useState<string>('');
   const [complianceData, setComplianceData] = useState<ComplianceScrapePayload | null>(null);
@@ -549,10 +658,23 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
   const [complianceTargetTime, setComplianceTargetTime] = useState<string>(() => getLiveMarketEndTimeStr());
   const [hoveredComplianceIdx, setHoveredComplianceIdx] = useState<number | null>(null);
   const [busyState, setBusyState] = useState<{ title: string; stage: string } | null>(null);
+  const [screenshotBusy, setScreenshotBusy] = useState<boolean>(false);
+  const [screenshotDoneByTab, setScreenshotDoneByTab] = useState<{
+    daily?: { fileName: string; savedPath: string; timeStr: string };
+    dayAhead?: { fileName: string; savedPath: string; timeStr: string };
+  }>({});
   const [noticeDialog, setNoticeDialog] = useState<NoticeDialogState | null>(null);
   const [rtdTimerEnabled, setRtdTimerEnabled] = useState<boolean>(() => loadSavedRtdTimerEnabled());
+  const [blocksPanelEnabled, setBlocksPanelEnabled] = useState<boolean>(() => loadSavedBlocksPanelEnabled());
+  const [clockPanelEnabled, setClockPanelEnabled] = useState<boolean>(() => loadSavedClockPanelEnabled());
+  const [mpiKeepAliveEnabled, setMpiKeepAliveEnabled] = useState<boolean>(() => sessionMpiKeepAliveEnabled);
   const [showToolsMenu, setShowToolsMenu] = useState<boolean>(false);
+  const [showPanelViewMenu, setShowPanelViewMenu] = useState<boolean>(false);
   const toolsMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!showToolsMenu) setShowPanelViewMenu(false);
+  }, [showToolsMenu]);
   const [rtdMode, setRtdMode] = useState<RtdTimingMode>(() => loadSavedRtdMode());
   const [rtdSoundEnabled, setRtdSoundEnabled] = useState<boolean>(() => loadSavedRtdSound());
   const [extSetupBusy, setExtSetupBusy] = useState<boolean>(false);
@@ -575,6 +697,104 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
   } | null>(null);
 
   const gridContainerRef = useRef<HTMLDivElement>(null);
+  const blocksCardRef = useRef<HTMLDivElement>(null);
+  const clockCardRef = useRef<HTMLDivElement>(null);
+  const rtdCardRef = useRef<HTMLDivElement>(null);
+  const horizontalRowRef = useRef<HTMLDivElement>(null);
+  const mainSplitRef = useRef<HTMLDivElement>(null);
+  const [panelSizes, setPanelSizes] = useState<Option4PanelSizes>(() => loadSavedPanelSizes());
+  const panelSizesRef = useRef<Option4PanelSizes>(panelSizes);
+  const [activeResizeKey, setActiveResizeKey] = useState<string | null>(null);
+  const [gridHeightPx, setGridHeightPx] = useState<number>(504);
+
+  useEffect(() => {
+    const el = gridContainerRef.current;
+    if (!el) return;
+    const measure = () => {
+      const h = Math.round(el.getBoundingClientRect().height);
+      if (h >= 300) {
+        setGridHeightPx((prev) => (Math.abs(prev - h) >= 1 ? h : prev));
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [activeTab]);
+
+  useEffect(() => {
+    panelSizesRef.current = panelSizes;
+  }, [panelSizes]);
+
+  const persistPanelSizes = (next: Option4PanelSizes) => {
+    try {
+      const cleaned: Record<string, number> = {};
+      (Object.keys(next) as Array<keyof Option4PanelSizes>).forEach((k) => {
+        const v = next[k];
+        if (typeof v === 'number' && Number.isFinite(v)) cleaned[k] = v;
+      });
+      if (Object.keys(cleaned).length === 0) {
+        localStorage.removeItem(PANEL_SIZES_STORAGE_KEY);
+      } else {
+        localStorage.setItem(PANEL_SIZES_STORAGE_KEY, JSON.stringify(cleaned));
+      }
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const resetPanelSizeKeys = (keys: Array<keyof Option4PanelSizes>) => {
+    setPanelSizes((prev) => {
+      const next = { ...prev };
+      keys.forEach((k) => delete next[k]);
+      panelSizesRef.current = next;
+      persistPanelSizes(next);
+      return next;
+    });
+  };
+
+  const startPanelResize = (
+    key: string,
+    cursor: 'col-resize' | 'row-resize',
+    e: React.PointerEvent,
+    onMove: (dx: number, dy: number) => Option4PanelSizes
+  ) => {
+    if (!isMaximized || e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = cursor;
+    document.body.style.userSelect = 'none';
+    setActiveResizeKey(key);
+
+    const handlePointerMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      const next = onMove(dx, dy);
+      panelSizesRef.current = next;
+      setPanelSizes(next);
+    };
+
+    const handlePointerUp = () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+      setActiveResizeKey(null);
+      persistPanelSizes(panelSizesRef.current);
+    };
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
+  };
+
   const lastSeenActiveIdxRef = useRef<number | null>(null);
   const alertedRtdKeysRef = useRef<Set<string>>(new Set());
   const complianceLoadingRef = useRef<boolean>(false);
@@ -730,15 +950,27 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
     return () => window.clearInterval(id);
   }, [extSetupBusy]);
 
-  // Snap progress bar to 100% green the moment Firefox connects
+  // Snap progress bar to 100% green once Firefox connects on the current extension version
   useEffect(() => {
     if (bridgeStatus.connected && showFirefoxSetup) {
-      setExtSetupProgress({
-        percent: 100,
-        label: `Connected${bridgeStatus.extensionVersion ? ` (v${bridgeStatus.extensionVersion})` : ''} & ready!`,
-        state: 'done',
-      });
-      setExtSetupNotice(null);
+      const isUpToDate = isExtVersionAtLeast(
+        bridgeStatus.extensionVersion || '',
+        LATEST_FIREFOX_EXT_VERSION
+      );
+      if (isUpToDate) {
+        setExtSetupProgress({
+          percent: 100,
+          label: `Connected${bridgeStatus.extensionVersion ? ` (v${bridgeStatus.extensionVersion})` : ''} & ready!`,
+          state: 'done',
+        });
+        setExtSetupNotice(null);
+      } else {
+        setExtSetupProgress({
+          percent: 65,
+          label: `Update ready: v${bridgeStatus.extensionVersion || '?'} → v${LATEST_FIREFOX_EXT_VERSION_STR}`,
+          state: 'fallback',
+        });
+      }
     }
   }, [bridgeStatus.connected, bridgeStatus.extensionVersion, showFirefoxSetup]);
 
@@ -746,8 +978,13 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
     setExtSetupBusy(true);
     setExtSetupNotice(null);
 
-    // If already connected, silently verify live status without reopening Firefox
-    if (bridgeStatus.connected) {
+    const isUpToDate = isExtVersionAtLeast(
+      bridgeStatus.extensionVersion || '',
+      LATEST_FIREFOX_EXT_VERSION
+    );
+
+    // Only skip reinstalling when already connected on the latest version (v1.9.16+)
+    if (bridgeStatus.connected && isUpToDate) {
       setExtSetupProgress({ percent: 30, label: 'Checking Firefox connection...', state: 'running' });
       try {
         await new Promise((r) => setTimeout(r, 260));
@@ -854,6 +1091,8 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
       }
     } catch {
       // ignore transient network failures
+    } finally {
+      setBridgeChecked(true);
     }
   };
 
@@ -940,6 +1179,174 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
       // ignore storage errors
     }
   }, [rtdTimerEnabled]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(BLOCKS_PANEL_ENABLED_STORAGE_KEY, blocksPanelEnabled ? 'on' : 'off');
+    } catch {
+      // ignore storage errors
+    }
+  }, [blocksPanelEnabled]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CLOCK_PANEL_ENABLED_STORAGE_KEY, clockPanelEnabled ? 'on' : 'off');
+    } catch {
+      // ignore storage errors
+    }
+  }, [clockPanelEnabled]);
+
+  useEffect(() => {
+    sessionMpiKeepAliveEnabled = mpiKeepAliveEnabled;
+  }, [mpiKeepAliveEnabled]);
+
+  // Silent MPI session keep-alive: no alerts, no focus stealing, no mouse movement.
+  // Pauses automatically while busy (Upload/Export/Attach) or while Compliance auto-refresh is active.
+  useEffect(() => {
+    if (!mpiKeepAliveEnabled) return;
+    let cancelled = false;
+    let inFlight = false;
+
+    const sendSilentPing = async () => {
+      if (cancelled || inFlight) return;
+      if (!bridgeStatus.connected || !bridgeStatus.mpiTabOpen) return;
+      // Never send keepalive jobs to older extensions (< 1.9.14), which call fetch() and trigger cert popups
+      if (!isExtVersionAtLeast(bridgeStatus.extensionVersion || '', MPI_KEEP_ALIVE_MIN_EXT_VERSION)) return;
+      if (busyState || complianceLoadingRef.current) return;
+      if (showComplianceGraph && complianceAutoRefresh) return;
+      inFlight = true;
+      try {
+        await fetch('/api/mpi-bridge/scrape-enqueue', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: 'keepalive' }),
+        });
+      } catch {
+        // Silent by design: no expired alert or error popup
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const initialTimer = window.setTimeout(() => {
+      void sendSilentPing();
+    }, 2000);
+    const intervalId = window.setInterval(() => {
+      void sendSilentPing();
+    }, MPI_KEEP_ALIVE_INTERVAL_MS);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(initialTimer);
+      window.clearInterval(intervalId);
+    };
+  }, [mpiKeepAliveEnabled, bridgeStatus.connected, bridgeStatus.mpiTabOpen, bridgeStatus.extensionVersion, busyState, showComplianceGraph, complianceAutoRefresh]);
+
+  const buildComplianceWindowPayload = (): ComplianceIntervalsWindowPayload => {
+    const rawPts = complianceData?.compliancePoints || [];
+    const sorted = [...rawPts]
+      .map((pt, idx) => ({ pt, key: parseComplianceSortKey(pt.intervalEnd, idx), idx }))
+      .sort((a, b) => (a.key !== b.key ? a.key - b.key : a.idx - b.idx))
+      .map((item) => item.pt);
+    const targetMins =
+      complianceFilterMode === 'custom' ? parseIntervalMinutes(complianceTargetTime) : null;
+    const cs =
+      typeof window !== 'undefined' ? window.getComputedStyle(document.documentElement) : null;
+    const tv = (name: string) => (cs ? cs.getPropertyValue(name).trim() : '');
+    return {
+      points: sorted,
+      intervalHeader: complianceData?.complianceColumns?.intervalHeader || 'Interval End',
+      probableBreachHeader:
+        complianceData?.complianceColumns?.probableBreachHeader || 'Probable Breach Flag',
+      targetTimeMinutes: targetMins,
+      appliedDate: complianceData?.appliedDate || '',
+      themeVars: {
+        bg: tv('--theme-bg'),
+        card: tv('--theme-card'),
+        panel: tv('--theme-panel'),
+        input: tv('--theme-input'),
+        border: tv('--theme-border'),
+        text: tv('--theme-text'),
+        sub: tv('--theme-sub'),
+        glow: tv('--theme-glow'),
+        acc1: tv('--theme-acc1'),
+      },
+    };
+  };
+
+  useEffect(() => {
+    if (!isDesktop || !window.desktopAPI?.onComplianceWindowClosed) return;
+    return window.desktopAPI.onComplianceWindowClosed(() => {
+      setShowComplianceIntervalsPopup(false);
+    });
+  }, [isDesktop]);
+
+  useEffect(() => {
+    if (!isDesktop || !showComplianceIntervalsPopup || !window.desktopAPI?.updateComplianceWindow) return;
+    void window.desktopAPI.updateComplianceWindow(buildComplianceWindowPayload());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isDesktop, showComplianceIntervalsPopup, complianceData, complianceFilterMode, complianceTargetTime]);
+
+  useEffect(() => {
+    if (!showComplianceGraph) {
+      setShowComplianceIntervalsPopup(false);
+      if (isDesktop && window.desktopAPI?.closeComplianceWindow) {
+        void window.desktopAPI.closeComplianceWindow();
+      }
+    }
+  }, [showComplianceGraph, isDesktop]);
+
+  const openComplianceIntervalsPopup = () => {
+    if (isDesktop && window.desktopAPI?.openComplianceWindow) {
+      if (showComplianceIntervalsPopup) {
+        setShowComplianceIntervalsPopup(false);
+        void window.desktopAPI.closeComplianceWindow?.();
+      } else {
+        setShowComplianceIntervalsPopup(true);
+        void window.desktopAPI.openComplianceWindow(buildComplianceWindowPayload());
+      }
+      return;
+    }
+
+    setShowComplianceIntervalsPopup((prev) => {
+      const next = !prev;
+      if (next && !compliancePopupPos) {
+        const popupW = Math.min(820, window.innerWidth - 24);
+        const popupH = Math.min(460, window.innerHeight - 24);
+        setCompliancePopupPos({
+          x: Math.max(12, Math.round((window.innerWidth - popupW) / 2)),
+          y: Math.max(12, Math.round((window.innerHeight - popupH) / 2)),
+        });
+      }
+      return next;
+    });
+  };
+
+  const startCompliancePopupDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const rect = compliancePopupRef.current?.getBoundingClientRect();
+    const startLeft = rect?.left ?? compliancePopupPos?.x ?? 40;
+    const startTop = rect?.top ?? compliancePopupPos?.y ?? 40;
+    const offsetX = e.clientX - startLeft;
+    const offsetY = e.clientY - startTop;
+    const width = rect?.width ?? 760;
+
+    const handleMove = (ev: PointerEvent) => {
+      const safeW = Math.min(width, window.innerWidth);
+      const nextX = Math.max(
+        -Math.round(safeW - 140),
+        Math.min(window.innerWidth - 140, ev.clientX - offsetX)
+      );
+      const nextY = Math.max(0, Math.min(window.innerHeight - 44, ev.clientY - offsetY));
+      setCompliancePopupPos({ x: Math.round(nextX), y: Math.round(nextY) });
+    };
+    const handleUp = () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+    };
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+  };
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -1433,8 +1840,12 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
     setDapGrid(createFilledGrid(MAX_MW));
     setActiveTab('daily');
 
-    // Reset RTD Dispatch Timer defaults (Enabled ON, Exact mode, Sound ON)
+    // Reset RTD Dispatch Timer, Blocks & Real-Time Clock panel defaults (Enabled ON, Exact mode, Sound ON)
     setRtdTimerEnabled(true);
+    setBlocksPanelEnabled(true);
+    setClockPanelEnabled(true);
+    setMpiKeepAliveEnabled(false);
+    sessionMpiKeepAliveEnabled = false;
     setRtdMode('exact');
     setRtdSoundEnabled(true);
     rtdSoundEnabledRef.current = true;
@@ -1450,18 +1861,25 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
     setHoveredComplianceIdx(null);
     setShowComplianceGraph(false);
 
+    // Reset expand-mode custom panel sizes
+    setPanelSizes({});
+    panelSizesRef.current = {};
+
     // Persist Option 4 defaults immediately (leaves all other options & app settings untouched)
     try {
       localStorage.setItem(DAILY_STORAGE_KEY, JSON.stringify({ date: todayIso, grid: defaultGrid }));
       localStorage.setItem(DAP_STORAGE_KEY, JSON.stringify({ date: tomorrowIso, grid: createFilledGrid(MAX_MW) }));
       localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, 'daily');
       localStorage.setItem(RTD_TIMER_ENABLED_STORAGE_KEY, 'on');
+      localStorage.setItem(BLOCKS_PANEL_ENABLED_STORAGE_KEY, 'on');
+      localStorage.setItem(CLOCK_PANEL_ENABLED_STORAGE_KEY, 'on');
       localStorage.setItem(RTD_MODE_STORAGE_KEY, 'exact');
       localStorage.setItem(RTD_SOUND_STORAGE_KEY, 'on');
       localStorage.setItem(COMPLIANCE_AUTOFIT_STORAGE_KEY, 'off');
       localStorage.setItem(COMPLIANCE_RANGE_STORAGE_KEY, 'all');
       localStorage.setItem(COMPLIANCE_AUTOREFRESH_STORAGE_KEY, 'on');
       localStorage.setItem(COMPLIANCE_FILTER_MODE_STORAGE_KEY, 'live');
+      localStorage.removeItem(PANEL_SIZES_STORAGE_KEY);
     } catch {
       // ignore storage errors
     }
@@ -1470,7 +1888,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
     setNoticeDialog({
       title: 'Option 4 Reset to Default',
       message:
-        'All Nomination Updater settings and grids have been reset to default (19.7 MW grids, RTD Timer ON · Exact · Sound ON, Compliance Graph Auto Fit OFF). Other app modules and settings were not changed.',
+        'All Nomination Updater settings and grids have been reset to default (19.7 MW grids, Schedule Blocks ON, Clock ON, RTD Timer ON · Exact · Sound ON, Compliance Graph Auto Fit OFF). Other app modules and settings were not changed.',
       variant: 'success',
     });
   };
@@ -1558,6 +1976,250 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
       xmlText: exportMacroRes.xmlText || '',
       macroMessage: exportMacroRes.message || '',
     };
+  };
+
+  const handleTakeScreenshot = async () => {
+    if (screenshotBusy) return;
+    setScreenshotBusy(true);
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, '0');
+    const mm = String(now.getMinutes()).padStart(2, '0');
+    const forecastDateObj = /^\d{4}-\d{2}-\d{2}$/.test(currentDate)
+      ? parseLocalIsoDate(currentDate)
+      : now;
+    const dateFolder = formatMmDdYyyyCompact(forecastDateObj);
+    const subfolder = isDaily ? 'CHANGE NOMINATION' : 'DAYAHEAD NOMINATION';
+    const fileName = isDaily ? `${hh}.${mm}.png` : 'DAYAHEAD NOMINATION.png';
+    const subfolderSegments = ['SCREENSHOT', subfolder, dateFolder];
+
+    try {
+      // 1. Check live Firefox Bridge & MPI tab status
+      let latestBridge = bridgeStatus;
+      try {
+        const statusRes = await fetch('/api/mpi-bridge/status', { cache: 'no-store' });
+        if (statusRes.ok) {
+          const statusData = await statusRes.json();
+          if (statusData?.ok) {
+            latestBridge = {
+              connected: Boolean(statusData.connected),
+              mpiTabOpen: Boolean(statusData.mpiTabOpen),
+              tabTitle: typeof statusData.tabTitle === 'string' ? statusData.tabTitle : '',
+              extensionVersion:
+                typeof statusData.extensionVersion === 'string' ? statusData.extensionVersion : '',
+              bridgePort: Number(statusData.bridgePort) || 47821,
+            };
+            setBridgeStatus(latestBridge);
+          }
+        }
+      } catch {
+        // use cached status
+      }
+
+      if (!latestBridge.connected) {
+        setShowFirefoxSetup(true);
+        throw new Error(
+          `Firefox MPI Bridge is not connected. Open "Firefox Setup" to install v${LATEST_FIREFOX_EXT_VERSION_STR} first.`
+        );
+      }
+
+      if (!isExtVersionAtLeast(latestBridge.extensionVersion || '', LATEST_FIREFOX_EXT_VERSION)) {
+        setShowFirefoxSetup(true);
+        throw new Error(
+          `Firefox Bridge v${LATEST_FIREFOX_EXT_VERSION_STR} is required to prepare MPI Bid/Offer → Date → Nominations automatically. Click "Update Extension to v${LATEST_FIREFOX_EXT_VERSION_STR}" in Firefox Setup.`
+        );
+      }
+
+      if (!latestBridge.mpiTabOpen) {
+        throw new Error('No open "- MPI -" tab found in Firefox. Please log in to MPI in Firefox first.');
+      }
+
+      // 2. Ask Firefox Bridge to focus MPI window, click Bid/Offer tab, select currentDate, and click Nominations tab below dates
+      const enqRes = await fetch('/api/mpi-bridge/scrape-enqueue', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'prepare_nomination_view',
+          targetDate: currentDate,
+        }),
+      });
+      const enqData = await enqRes.json();
+      if (!enqRes.ok || !enqData?.ok || !enqData.jobId) {
+        throw new Error(enqData?.message || 'Could not queue MPI navigation in Firefox.');
+      }
+
+      let prepResult: {
+        ok: boolean;
+        loginRequired?: boolean;
+        message?: string;
+        appliedDate?: string;
+        nominationFound?: boolean;
+        windowBounds?: { left: number; top: number; width: number; height: number };
+      } | null = null;
+
+      const deadline = Date.now() + 22000;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 300));
+        try {
+          const pollRes = await fetch(
+            `/api/mpi-bridge/scrape-result/${encodeURIComponent(enqData.jobId)}`,
+            { cache: 'no-store' }
+          );
+          if (!pollRes.ok) continue;
+          const pollData = await pollRes.json();
+          if (pollData?.pending === false && pollData.result) {
+            prepResult = pollData.result;
+            break;
+          }
+        } catch {
+          // retry poll
+        }
+      }
+
+      if (!prepResult) {
+        throw new Error(
+          `Timed out waiting for Firefox to open Bid/Offer → Nominations (make sure v${LATEST_FIREFOX_EXT_VERSION_STR} is reloaded).`
+        );
+      }
+      if (!prepResult.ok) {
+        throw new Error(prepResult.message || 'Could not prepare MPI Bid/Offer view in Firefox.');
+      }
+      if (prepResult.loginRequired) {
+        throw new Error('MPI login session is required in Firefox. Please log in to MPI first, then click Screenshot again.');
+      }
+
+      // Give Firefox a moment to finish repainting the Nominations view before grabbing pixels
+      await new Promise((r) => setTimeout(r, 350));
+
+      const bounds = prepResult.windowBounds;
+      const capturePoint =
+        bounds && Number.isFinite(bounds.left) && Number.isFinite(bounds.top) && bounds.width > 0 && bounds.height > 0
+          ? {
+              x: Math.round(bounds.left + bounds.width / 2),
+              y: Math.round(bounds.top + bounds.height / 2),
+            }
+          : undefined;
+
+      const desktopApi = typeof window !== 'undefined' ? window.desktopAPI : undefined;
+      if (desktopApi?.isDesktop && desktopApi.captureScreen && desktopApi.saveFilesToFolder) {
+        const cap = await desktopApi.captureScreen({
+          ...(capturePoint ? { point: capturePoint } : {}),
+          ensureMpiAndClockVisible: true,
+        });
+        if (!cap?.ok || !cap.base64) {
+          throw new Error(cap?.error || 'Could not capture Firefox screen.');
+        }
+        let baseDir = (outputDirectory || '').trim();
+        if ((!baseDir || baseDir === 'Desktop\\GENERATED FILES') && desktopApi.getDefaultOutputFolder) {
+          baseDir = await desktopApi.getDefaultOutputFolder();
+        }
+        const saveRes = await desktopApi.saveFilesToFolder({
+          baseDir,
+          subfolderSegments,
+          files: [{ fileName, base64: cap.base64 }],
+          renameDuplicates: true,
+        });
+        if (!saveRes?.ok) {
+          throw new Error(saveRes?.error || 'Could not save screenshot.');
+        }
+        const finalFileName =
+          saveRes.savedFileNames?.[0] ||
+          (saveRes.savedPaths?.[0] ? saveRes.savedPaths[0].split(/[\\/]/).pop() : fileName) ||
+          fileName;
+        const savedPath = saveRes.savedPaths?.[0] || `${saveRes.savedDir || baseDir}\\${finalFileName}`;
+        const tabKey = isDaily ? 'daily' : 'dayAhead';
+        const timeStr = `${hh}:${mm}`;
+        setScreenshotDoneByTab((prev) => ({
+          ...prev,
+          [tabKey]: { fileName: finalFileName, savedPath, timeStr },
+        }));
+        setPasteFeedback(`Screenshot done (${timeStr}): ${savedPath}`);
+        setTimeout(() => setPasteFeedback(''), 5000);
+        setNoticeDialog({
+          title: 'Screenshot Complete',
+          message: `Screenshot saved successfully.${
+            finalFileName !== fileName ? ' (Renamed because file already existed)' : ''
+          }\n\nMode: ${isDaily ? 'Daily Nomination' : 'Day Ahead Nomination'}\nForecast Date: ${currentDate}\nFile: ${finalFileName}\nFolder: ${saveRes.savedDir || `SCREENSHOT\\${subfolder}\\${dateFolder}`}`,
+          variant: 'success',
+          folderPath: saveRes.savedDir || undefined,
+        });
+        onLog(`Saved MPI Bid/Offer screenshot (${currentDate}): ${savedPath}`, 'success');
+        return;
+      }
+
+      // Web fallback: capture screen frame via getDisplayMedia and save/download
+      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+        throw new Error('Screen capture is not supported in this browser.');
+      }
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: false,
+      });
+      try {
+        const video = document.createElement('video');
+        video.srcObject = stream;
+        video.muted = true;
+        await video.play();
+        await new Promise((r) => setTimeout(r, 120));
+        const canvas = document.createElement('canvas');
+        canvas.width = video.videoWidth || window.innerWidth;
+        canvas.height = video.videoHeight || window.innerHeight;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('Could not prepare image canvas.');
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const blob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob((b) => resolve(b), 'image/png')
+        );
+        if (!blob) throw new Error('Failed to encode screenshot PNG.');
+
+        const saveRes = await exportFilesToOutputFolder({
+          files: [{ fileName, blob }],
+          subfolderSegments,
+          configuredPath: outputDirectory,
+          downloadFallback: true,
+          renameFileIfDuplicate: true,
+        });
+        if (!saveRes.cancelled) {
+          const finalFileName = saveRes.savedFileNames?.[0] || fileName;
+          const msg = saveRes.savedToFolder
+            ? `Screenshot saved: SCREENSHOT/${subfolder}/${dateFolder}/${finalFileName}`
+            : `Screenshot downloaded: ${finalFileName}`;
+          const tabKey = isDaily ? 'daily' : 'dayAhead';
+          const timeStr = `${hh}:${mm}`;
+          setScreenshotDoneByTab((prev) => ({
+            ...prev,
+            [tabKey]: {
+              fileName: finalFileName,
+              savedPath: `SCREENSHOT/${subfolder}/${dateFolder}/${finalFileName}`,
+              timeStr,
+            },
+          }));
+          setPasteFeedback(msg);
+          setTimeout(() => setPasteFeedback(''), 5000);
+          setNoticeDialog({
+            title: 'Screenshot Complete',
+            message: `${msg}${
+              finalFileName !== fileName ? ' (Renamed because file already existed)' : ''
+            }\nMode: ${isDaily ? 'Daily Nomination' : 'Day Ahead Nomination'}\nForecast Date: ${currentDate}`,
+            variant: 'success',
+          });
+          onLog(msg, 'success');
+        }
+      } finally {
+        stream.getTracks().forEach((t) => t.stop());
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/permission denied|abort|cancel/i.test(msg)) {
+        onLog(`Screenshot failed: ${msg}`, 'error');
+        setNoticeDialog({
+          title: 'Screenshot Failed',
+          message: msg,
+          variant: 'error',
+        });
+      }
+    } finally {
+      setScreenshotBusy(false);
+    }
   };
 
   const handleExportXml = async () => {
@@ -1675,7 +2337,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
 
       if (!latestConnected) {
         setComplianceError(
-          'Firefox MPI Bridge extension is not connected. Open "Firefox Setup" to load or reload v1.9.11 in Firefox.'
+          `Firefox MPI Bridge extension is not connected. Open "Firefox Setup" to load or reload v${LATEST_FIREFOX_EXT_VERSION_STR} in Firefox.`
         );
         return;
       }
@@ -1720,10 +2382,16 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
               setComplianceTargetDate(getLocalTodayIso());
               setComplianceTargetTime(getLiveMarketEndTimeStr());
             }
+            if (result.loginRequired) {
+              setComplianceError(
+                'MPI login session is not ready yet. Finish logging in to the MPI tab in Firefox, wait for it to finish loading, then click Refresh.'
+              );
+              return;
+            }
             if ((result.compliancePoints?.length || 0) === 0) {
               const dbg = result.switchDebug;
               const outdatedNote =
-                latestExtVer && latestExtVer !== '1.9.11'
+                latestExtVer && latestExtVer !== LATEST_FIREFOX_EXT_VERSION_STR
                   ? ` (Firefox is still running v${latestExtVer} — update via Firefox Setup and refresh your MPI tab)`
                   : '';
               const diagNote = dbg
@@ -1752,7 +2420,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
       }
 
       setComplianceError(
-        'Timed out waiting for Firefox extension (make sure you reloaded v1.9.11 in Firefox).'
+        `Timed out waiting for Firefox extension (make sure you reloaded v${LATEST_FIREFOX_EXT_VERSION_STR} in Firefox).`
       );
     } catch (err) {
       setComplianceError(err instanceof Error ? err.message : 'Failed to read Compliance tab.');
@@ -1986,270 +2654,838 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
         ? 'rounded-lg'
         : 'rounded-2xl';
 
+  const customGridWidth = isMaximized ? panelSizes.gridWidth : undefined;
+  const customBlocksHeight = isMaximized && isHorizontalTelemetry ? panelSizes.blocksHeight : undefined;
+  const customClockHeight = isMaximized && isHorizontalTelemetry ? panelSizes.clockHeight : undefined;
+  const customRtdHeight = isMaximized && isHorizontalTelemetry ? panelSizes.rtdHeight : undefined;
+
+  const showBlocksCard = blocksPanelEnabled;
+  const showClockCard = clockPanelEnabled;
+  const showRtdCard = isDaily && rtdTimerEnabled;
+  type HorizontalCardId = 'blocks' | 'clock' | 'rtd';
+  const visibleHorizontalCardIds: HorizontalCardId[] = [
+    ...(showBlocksCard ? (['blocks'] as const) : []),
+    ...(showClockCard ? (['clock'] as const) : []),
+    ...(showRtdCard ? (['rtd'] as const) : []),
+  ];
+
+  // Exact vertical budget locked to at most the bottom of the Cell grid for side-by-side layouts
+  const stackGapTotal = Math.max(0, visibleHorizontalCardIds.length - 1) * STACK_GAP_PX;
+  const stackBottomHandlePx = isMaximized && !isHorizontalTelemetry ? STACK_BOTTOM_HANDLE_PX : 0;
+  const cardMinHMap: Record<HorizontalCardId, number> = {
+    blocks: BLOCKS_MIN_H,
+    clock: CLOCK_MIN_H,
+    rtd: RTD_MIN_H,
+  };
+  const stackMinPanelsTotal = visibleHorizontalCardIds.reduce((sum, cid) => sum + cardMinHMap[cid], 0);
+  const maxStackBudgetPx = Math.max(110, gridHeightPx - stackBottomHandlePx - stackGapTotal);
+
+  const getStackFlexPct = (id: HorizontalCardId): number => {
+    if (visibleHorizontalCardIds.length <= 1) return 100;
+    if (visibleHorizontalCardIds.length === 2) {
+      if (showBlocksCard && showClockCard) {
+        const b = panelSizes.vBlocksClockPct ?? 55;
+        return id === 'blocks' ? b : 100 - b;
+      }
+      if (showBlocksCard && showRtdCard) {
+        const b = panelSizes.vBlocksPct ?? 34;
+        const r = panelSizes.vRtdPct ?? 35;
+        const total = b + r || 100;
+        return Math.round(((id === 'blocks' ? b : r) / total) * 1000) / 10;
+      }
+      // Clock + RTD
+      const c = panelSizes.vClockPct ?? 42;
+      return id === 'clock' ? c : 100 - c;
+    }
+    const raw: Record<HorizontalCardId, number> = {
+      blocks: panelSizes.vBlocksPct ?? 34,
+      clock: panelSizes.vClockPct ?? 31,
+      rtd: panelSizes.vRtdPct ?? 35,
+    };
+    const total = raw.blocks + raw.clock + raw.rtd || 100;
+    return Math.round((raw[id] / total) * 1000) / 10;
+  };
+
+  // Compute full-height heights for panels above the last one so dragging the bottom handle
+  // ONLY resizes the last visible panel instead of compressing/stretching all panels in the stack.
+  const fullStackHeights: Record<HorizontalCardId, number> = {
+    blocks: 0,
+    clock: 0,
+    rtd: 0,
+  };
+  let aboveLastSumPx = 0;
+  const lastStackCardId =
+    visibleHorizontalCardIds.length > 0
+      ? visibleHorizontalCardIds[visibleHorizontalCardIds.length - 1]
+      : null;
+
+  if (!isHorizontalTelemetry && visibleHorizontalCardIds.length > 0) {
+    const count = visibleHorizontalCardIds.length;
+    if (count === 1) {
+      fullStackHeights[visibleHorizontalCardIds[0]] = maxStackBudgetPx;
+    } else {
+      const weights = visibleHorizontalCardIds.map((cid) => getStackFlexPct(cid));
+      const weightSum = weights.reduce((a, b) => a + b, 0) || 100;
+      let assigned = 0;
+      visibleHorizontalCardIds.forEach((cid, i) => {
+        if (i === count - 1) {
+          fullStackHeights[cid] = Math.max(cardMinHMap[cid], maxStackBudgetPx - assigned);
+        } else {
+          const minRemaining = visibleHorizontalCardIds
+            .slice(i + 1)
+            .reduce((sum, other) => sum + cardMinHMap[other], 0);
+          const rawH = Math.round((weights[i] / weightSum) * maxStackBudgetPx);
+          const maxAllowed = Math.max(0, maxStackBudgetPx - assigned - minRemaining);
+          const clampedH = Math.max(Math.min(cardMinHMap[cid], maxAllowed), Math.min(maxAllowed, rawH));
+          fullStackHeights[cid] = clampedH;
+          assigned += clampedH;
+        }
+      });
+      aboveLastSumPx = assigned;
+    }
+  }
+
+  const stackMinOuterPx =
+    lastStackCardId !== null
+      ? Math.min(
+          gridHeightPx,
+          aboveLastSumPx + cardMinHMap[lastStackCardId] + stackGapTotal + stackBottomHandlePx
+        )
+      : Math.min(gridHeightPx, stackMinPanelsTotal + stackGapTotal + stackBottomHandlePx);
+  const effectiveStackOuterPx =
+    isMaximized && !isHorizontalTelemetry && panelSizes.stackHeight !== undefined
+      ? Math.max(stackMinOuterPx, Math.min(gridHeightPx, panelSizes.stackHeight))
+      : gridHeightPx;
+  const stackBudgetPx = Math.max(110, effectiveStackOuterPx - stackBottomHandlePx - stackGapTotal);
+
+  // Compute exact pixel heights: upper panels keep their heights; only the last panel absorbs bottom drag
+  // and total height is strictly clamped <= stackBudgetPx (never exceeds Cell grid bottom)
+  const stackPanelHeights: Record<HorizontalCardId, number> = {
+    blocks: 0,
+    clock: 0,
+    rtd: 0,
+  };
+  if (!isHorizontalTelemetry && visibleHorizontalCardIds.length > 0) {
+    const count = visibleHorizontalCardIds.length;
+    if (count === 1) {
+      stackPanelHeights[visibleHorizontalCardIds[0]] = stackBudgetPx;
+    } else {
+      visibleHorizontalCardIds.forEach((cid, i) => {
+        if (i === count - 1) {
+          stackPanelHeights[cid] = Math.max(0, stackBudgetPx - aboveLastSumPx);
+        } else {
+          stackPanelHeights[cid] = fullStackHeights[cid];
+        }
+      });
+    }
+  }
+
+  const effectiveBlocksHeight = !isHorizontalTelemetry
+    ? stackPanelHeights.blocks
+    : customBlocksHeight;
+  const effectiveClockHeight = !isHorizontalTelemetry
+    ? stackPanelHeights.clock
+    : customClockHeight;
+  const effectiveRtdHeight = !isHorizontalTelemetry
+    ? stackPanelHeights.rtd
+    : customRtdHeight;
+
+  const clampPx = (base: number, scale: number, min: number, max: number) =>
+    Math.round(Math.max(min, Math.min(max, base * scale)) * 10) / 10;
+
+  const blocksScale =
+    effectiveBlocksHeight !== undefined
+      ? Math.max(0.64, Math.min(1.5, effectiveBlocksHeight / 215))
+      : 1;
+  const clockScale =
+    effectiveClockHeight !== undefined
+      ? Math.max(0.52, Math.min(1.65, effectiveClockHeight / 195))
+      : 1;
+  const rtdScale =
+    effectiveRtdHeight !== undefined
+      ? Math.max(0.56, Math.min(1.6, effectiveRtdHeight / 215))
+      : 1;
+  const gridFontPx =
+    customGridWidth !== undefined
+      ? clampPx(11, customGridWidth / 644, 8.5, 13.5)
+      : undefined;
+  const gridHdrFontPx =
+    customGridWidth !== undefined
+      ? clampPx(10, customGridWidth / 644, 8, 12.5)
+      : undefined;
+
+  const renderRowResizeHandle = (
+    key: string,
+    title: string,
+    onStart: (e: React.PointerEvent) => void,
+    onReset: () => void
+  ) =>
+    isMaximized ? (
+      <div
+        role="separator"
+        aria-orientation="horizontal"
+        title={`${title} (double-click to reset)`}
+        onPointerDown={onStart}
+        onDoubleClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onReset();
+        }}
+        className="group relative flex h-2.5 shrink-0 cursor-row-resize touch-none select-none items-center justify-center rounded-b-lg"
+      >
+        <div
+          className={`h-1 w-12 rounded-full transition-all ${
+            activeResizeKey === key
+              ? 'w-16 opacity-100'
+              : 'opacity-30 group-hover:w-16 group-hover:opacity-90'
+          }`}
+          style={{
+            backgroundColor: activeResizeKey === key ? gridAccent : 'var(--theme-sub)',
+          }}
+        />
+      </div>
+    ) : null;
+
+  const renderColResizeHandle = (
+    key: string,
+    title: string,
+    onStart: (e: React.PointerEvent) => void,
+    onReset: () => void,
+    wrapperClass = 'w-3'
+  ) =>
+    isMaximized ? (
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        title={`${title} (double-click to reset)`}
+        onPointerDown={onStart}
+        onDoubleClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onReset();
+        }}
+        className={`group hidden ${wrapperClass} shrink-0 cursor-col-resize touch-none select-none items-center justify-center lg:flex`}
+      >
+        <div
+          className={`w-1 rounded-full transition-all ${
+            activeResizeKey === key
+              ? 'h-16 opacity-100'
+              : 'h-10 opacity-30 group-hover:h-16 group-hover:opacity-90'
+          }`}
+          style={{
+            backgroundColor: activeResizeKey === key ? gridAccent : 'var(--theme-sub)',
+          }}
+        />
+      </div>
+    ) : null;
+
+  const startGridWidthResize = (invert: boolean) => (e: React.PointerEvent) => {
+    const startW = gridContainerRef.current?.getBoundingClientRect().width ?? 644;
+    const containerW = mainSplitRef.current?.getBoundingClientRect().width ?? window.innerWidth;
+    const maxW = isHorizontalTelemetry
+      ? Math.max(480, Math.min(1500, Math.floor(containerW - 24)))
+      : Math.max(480, Math.min(1400, Math.floor(containerW - 260)));
+    startPanelResize('gridWidth', 'col-resize', e, (dx) => ({
+      ...panelSizesRef.current,
+      gridWidth: clampPanelDim(startW + (invert ? -dx : dx), 360, maxW),
+    }));
+  };
+
+  const startCardHeightResize = (
+    key: 'blocksHeight' | 'clockHeight' | 'rtdHeight',
+    ref: React.RefObject<HTMLDivElement | null>,
+    minH: number,
+    maxH: number
+  ) => (e: React.PointerEvent) => {
+    const startH = ref.current?.getBoundingClientRect().height ?? minH + 40;
+    startPanelResize(key, 'row-resize', e, (_dx, dy) => ({
+      ...panelSizesRef.current,
+      [key]: clampPanelDim(startH + dy, minH, maxH),
+    }));
+  };
+
+  const startVerticalSplitResize = (topId: HorizontalCardId, bottomId: HorizontalCardId) => (e: React.PointerEvent) => {
+    const baseTopPx = stackPanelHeights[topId];
+    const baseBottomPx = stackPanelHeights[bottomId];
+    const combinedPx = baseTopPx + baseBottomPx;
+    const minTopPx = cardMinHMap[topId];
+    const maxTopPx = Math.max(minTopPx, combinedPx - cardMinHMap[bottomId]);
+    const pctKey: Record<HorizontalCardId, 'vBlocksPct' | 'vClockPct' | 'vRtdPct'> = {
+      blocks: 'vBlocksPct',
+      clock: 'vClockPct',
+      rtd: 'vRtdPct',
+    };
+
+    startPanelResize(`vSplit_${topId}_${bottomId}`, 'row-resize', e, (_dx, dy) => {
+      const nextTopPx = Math.max(minTopPx, Math.min(maxTopPx, baseTopPx + dy));
+      const nextBottomPx = combinedPx - nextTopPx;
+      const nextTopPct = Math.round((nextTopPx / maxStackBudgetPx) * 100);
+
+      if (visibleHorizontalCardIds.length === 2 && showBlocksCard && showClockCard) {
+        return { ...panelSizesRef.current, vBlocksClockPct: Math.max(12, Math.min(88, nextTopPct)) };
+      }
+      if (visibleHorizontalCardIds.length === 2 && showClockCard && showRtdCard) {
+        return { ...panelSizesRef.current, vClockPct: Math.max(12, Math.min(88, nextTopPct)) };
+      }
+
+      const next: Option4PanelSizes = { ...panelSizesRef.current };
+      let usedPct = 0;
+      visibleHorizontalCardIds.forEach((cid, idx) => {
+        if (idx === visibleHorizontalCardIds.length - 1) {
+          next[pctKey[cid]] = Math.max(1, 100 - usedPct);
+        } else {
+          const px =
+            cid === topId ? nextTopPx : cid === bottomId ? nextBottomPx : stackPanelHeights[cid];
+          const pct = Math.max(10, Math.round((px / maxStackBudgetPx) * 100));
+          next[pctKey[cid]] = pct;
+          usedPct += pct;
+        }
+      });
+      return next;
+    });
+  };
+
+  const startStackBottomResize = (e: React.PointerEvent) => {
+    const startH = effectiveStackOuterPx;
+    startPanelResize('stackHeight', 'row-resize', e, (_dx, dy) => ({
+      ...panelSizesRef.current,
+      stackHeight: clampPanelDim(startH + dy, stackMinOuterPx, gridHeightPx),
+    }));
+  };
+
+  const getHorizontalFlexPct = (id: HorizontalCardId): number => {
+    const raw: Record<HorizontalCardId, number> = {
+      blocks: panelSizes.hBlocksPct ?? 34,
+      clock: panelSizes.hClockPct ?? 33,
+      rtd: panelSizes.hRtdPct ?? 33,
+    };
+    if (visibleHorizontalCardIds.length === 1) return 100;
+    if (visibleHorizontalCardIds.length === 2) {
+      if (showBlocksCard && !showRtdCard) {
+        const b = panelSizes.hBlocksClockPct ?? 50;
+        return id === 'blocks' ? b : 100 - b;
+      }
+      const total = visibleHorizontalCardIds.reduce((sum, cid) => sum + raw[cid], 0) || 100;
+      return Math.round((raw[id] / total) * 1000) / 10;
+    }
+    const r = Math.max(18, Math.round((100 - raw.blocks - raw.clock) * 10) / 10);
+    if (id === 'blocks') return raw.blocks;
+    if (id === 'clock') return raw.clock;
+    return r;
+  };
+
+  const startHorizontalSplitResize = (leftId: HorizontalCardId, rightId: HorizontalCardId) => (e: React.PointerEvent) => {
+    const rowW = horizontalRowRef.current?.getBoundingClientRect().width ?? 1000;
+    const baseLeft = getHorizontalFlexPct(leftId);
+    const baseRight = getHorizontalFlexPct(rightId);
+    const combined = baseLeft + baseRight;
+    const pctKey: Record<HorizontalCardId, 'hBlocksPct' | 'hClockPct' | 'hRtdPct'> = {
+      blocks: 'hBlocksPct',
+      clock: 'hClockPct',
+      rtd: 'hRtdPct',
+    };
+
+    startPanelResize(`hSplit_${leftId}_${rightId}`, 'col-resize', e, (dx) => {
+      const deltaPct = (dx / Math.max(rowW, 300)) * 100;
+      const minPct = 18;
+      const maxLeft = Math.max(minPct, combined - minPct);
+      const nextLeft = Math.round(Math.max(minPct, Math.min(maxLeft, baseLeft + deltaPct)));
+      const nextRight = Math.round(combined - nextLeft);
+
+      if (visibleHorizontalCardIds.length === 2 && showBlocksCard && !showRtdCard) {
+        return { ...panelSizesRef.current, hBlocksClockPct: nextLeft };
+      }
+
+      const next: Option4PanelSizes = { ...panelSizesRef.current };
+      visibleHorizontalCardIds.forEach((cid) => {
+        next[pctKey[cid]] = Math.round(getHorizontalFlexPct(cid));
+      });
+      next[pctKey[leftId]] = nextLeft;
+      next[pctKey[rightId]] = nextRight;
+      return next;
+    });
+  };
+
   const gridCardEl = (
     <div
-      ref={gridContainerRef}
-      tabIndex={0}
-      onKeyDown={handleGridKeyDown}
-      onCopy={handleGridCopy}
-      onPaste={handleGridPaste}
-      className={`${
-        isHorizontalTelemetry ? 'mx-auto w-fit max-w-full' : 'self-start max-w-full'
-      } overflow-x-auto ${cardFrameClass} outline-none focus:ring-2 focus:ring-sky-500/40`}
-      style={{ backgroundColor: cardBg, borderColor }}
+      className={`flex flex-col ${
+        isHorizontalTelemetry ? 'mx-auto max-w-full' : 'self-start max-w-full min-w-0'
+      }`}
+      style={customGridWidth !== undefined ? { width: customGridWidth, maxWidth: '100%' } : undefined}
     >
-      <table className="w-auto table-fixed border-collapse select-none text-center font-grid-nums text-[11px]">
-        <colgroup>
-          <col className="w-[38px]" />
-          {INTERVAL_HEADERS.map((hdr) => (
-            <col key={hdr} className="w-[50px]" />
-          ))}
-        </colgroup>
-        <thead>
-          <tr
-            className="h-[22px]"
-            style={{ backgroundColor: panelBg, color: 'var(--theme-sub)' }}
+      <div className="flex min-w-0 items-stretch">
+        <div
+          ref={gridContainerRef}
+          tabIndex={0}
+          onKeyDown={handleGridKeyDown}
+          onCopy={handleGridCopy}
+          onPaste={handleGridPaste}
+          className={`${
+            customGridWidth !== undefined ? 'w-full' : isHorizontalTelemetry ? 'w-fit max-w-full' : 'max-w-full'
+          } min-w-0 overflow-x-auto ${cardFrameClass} outline-none focus:ring-2 focus:ring-sky-500/40`}
+          style={{
+            backgroundColor: cardBg,
+            borderColor,
+          }}
+        >
+          <table
+            className={`${
+              customGridWidth !== undefined ? 'w-full min-w-[420px]' : 'w-auto'
+            } table-fixed border-collapse select-none text-center font-grid-nums text-[11px]`}
+            style={gridFontPx !== undefined ? { fontSize: gridFontPx } : undefined}
           >
-            <th
-              className="h-[22px] border-b border-r p-0 text-center text-[10px] font-bold"
-              style={{ borderColor }}
-            >
-              Hr
-            </th>
-            {INTERVAL_HEADERS.map((hdr, colIdx) => {
-              const isLiveColHdr = isDaily && colIdx === liveCol;
-              return (
-                <th
+            <colgroup>
+              <col className="w-[38px]" style={customGridWidth !== undefined ? { width: '6%' } : undefined} />
+              {INTERVAL_HEADERS.map((hdr) => (
+                <col
                   key={hdr}
-                  className="h-[22px] border-b border-r p-0 text-center text-[10px] font-bold transition-colors"
+                  className="w-[50px]"
+                  style={customGridWidth !== undefined ? { width: `${94 / 12}%` } : undefined}
+                />
+              ))}
+            </colgroup>
+            <thead className="sticky top-0 z-10">
+              <tr
+                className="h-[22px]"
+                style={{ backgroundColor: panelBg, color: 'var(--theme-sub)' }}
+              >
+                <th
+                  className="h-[22px] border-b border-r p-0 text-center text-[10px] font-bold"
                   style={{
                     borderColor,
-                    backgroundColor: isLiveColHdr ? 'rgba(245, 158, 11, 0.28)' : undefined,
-                    color: isLiveColHdr ? '#F59E0B' : undefined,
+                    fontSize: gridHdrFontPx,
                   }}
                 >
-                  :{hdr}
+                  Hr
                 </th>
-              );
-            })}
-          </tr>
-        </thead>
-        <tbody>
-          {currentGrid.map((row, h) => {
-            const isLiveRowHdr = isDaily && h === liveHour;
-            return (
-              <tr key={h} className="h-[20px]">
-                <td
-                  className="h-[20px] border-b border-r p-0 text-center text-[10px] font-bold leading-[19px] transition-colors"
-                  style={{
-                    backgroundColor: isLiveRowHdr ? 'rgba(245, 158, 11, 0.28)' : panelBg,
-                    borderColor,
-                    color: isLiveRowHdr ? '#F59E0B' : 'var(--theme-sub)',
-                  }}
-                >
-                  {h + 1}
-                </td>
-                {row.map((val, m) => {
-                  const cellIdx = h * 12 + m;
-                  const isSelected =
-                    cellIdx >= selectionBounds.minIdx && cellIdx <= selectionBounds.maxIdx;
-                  const isPrimary = selStart.h === h && selStart.m === m;
-                  const isLiveCell = isDaily && h === liveHour && m === liveCol;
-                  const isInline = inlineEditing?.h === h && inlineEditing?.m === m;
-
+                {INTERVAL_HEADERS.map((hdr, colIdx) => {
+                  const isLiveColHdr = isDaily && colIdx === liveCol;
                   return (
-                    <td
-                      key={m}
-                      onMouseDown={(e) => handleCellMouseDown(h, m, e)}
-                      onMouseEnter={() => handleCellMouseEnter(h, m)}
-                      onDoubleClick={() => handleCellDoubleClick(h, m)}
-                      title={
-                        isLiveCell
-                          ? `Current Interval: ${liveWindowStart} – ${liveWindowEnd} (Hr ${liveHour + 1} :${INTERVAL_HEADERS[liveCol]})`
-                          : undefined
-                      }
-                      className="h-[20px] cursor-cell overflow-hidden border-b border-r p-0 transition-colors"
+                    <th
+                      key={hdr}
+                      className="h-[22px] border-b border-r p-0 text-center text-[10px] font-bold transition-colors"
                       style={{
-                        borderColor: isLiveCell ? '#F59E0B' : borderColor,
-                        backgroundColor: isLiveCell
-                          ? isSelected
-                            ? 'rgba(245, 158, 11, 0.48)'
-                            : 'rgba(245, 158, 11, 0.34)'
-                          : isSelected
-                            ? selectedTint
-                            : val > 0
-                              ? gridTint
-                              : 'transparent',
-                        outline: isLiveCell
-                          ? '2px solid #F59E0B'
-                          : isPrimary
-                            ? `2px solid ${gridAccent}`
-                            : 'none',
-                        outlineOffset: '-2px',
-                        boxShadow:
-                          isLiveCell && isPrimary
-                            ? `inset 0 0 0 2px ${gridAccent}`
-                            : isLiveCell
-                              ? 'inset 0 0 0 1px rgba(254, 243, 199, 0.65)'
-                              : undefined,
-                        fontWeight: isLiveCell ? 700 : undefined,
+                        borderColor,
+                        fontSize: gridHdrFontPx,
+                        backgroundColor: isLiveColHdr ? 'rgba(245, 158, 11, 0.28)' : undefined,
+                        color: isLiveColHdr ? '#F59E0B' : undefined,
                       }}
                     >
-                      {isInline ? (
-                        <input
-                          type="text"
-                          autoFocus
-                          value={inlineEditing.text}
-                          onChange={(e) => setInlineEditing({ h, m, text: e.target.value })}
-                          onFocus={(e) => e.currentTarget.select()}
-                          onBlur={() => {
-                            const num = parseFloat(inlineEditing.text);
-                            if (Number.isFinite(num)) {
-                              applyValueToSelection(num);
-                            }
-                            setInlineEditing(null);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              const num = parseFloat(inlineEditing.text);
-                              if (Number.isFinite(num)) {
-                                applyValueToSelection(num);
-                              }
-                              setInlineEditing(null);
-                              gridContainerRef.current?.focus({ preventScroll: true });
-                            } else if (e.key === 'Escape') {
-                              e.preventDefault();
-                              setInlineEditing(null);
-                              gridContainerRef.current?.focus({ preventScroll: true });
-                            }
-                          }}
-                          className="h-[19px] w-full bg-transparent p-0 text-center font-grid-nums text-[11px] font-bold leading-[19px] outline-none"
-                          style={{ color: 'var(--theme-text)' }}
-                        />
-                      ) : (
-                        <div className="h-[19px] overflow-hidden whitespace-nowrap p-0 font-semibold leading-[19px]">
-                          {isSelected && typingBuffer ? typingBuffer : formatGridCell(val)}
-                        </div>
-                      )}
-                    </td>
+                      :{hdr}
+                    </th>
                   );
                 })}
               </tr>
-            );
-          })}
-        </tbody>
-      </table>
+            </thead>
+            <tbody>
+              {currentGrid.map((row, h) => {
+                const isLiveRowHdr = isDaily && h === liveHour;
+                return (
+                  <tr key={h} className="h-[20px]">
+                    <td
+                      className="h-[20px] border-b border-r p-0 text-center text-[10px] font-bold leading-[19px] transition-colors"
+                      style={{
+                        backgroundColor: isLiveRowHdr ? 'rgba(245, 158, 11, 0.28)' : panelBg,
+                        borderColor,
+                        fontSize: gridHdrFontPx,
+                        color: isLiveRowHdr ? '#F59E0B' : 'var(--theme-sub)',
+                      }}
+                    >
+                      {h + 1}
+                    </td>
+                    {row.map((val, m) => {
+                      const cellIdx = h * 12 + m;
+                      const isSelected =
+                        cellIdx >= selectionBounds.minIdx && cellIdx <= selectionBounds.maxIdx;
+                      const isPrimary = selStart.h === h && selStart.m === m;
+                      const isLiveCell = isDaily && h === liveHour && m === liveCol;
+                      const isInline = inlineEditing?.h === h && inlineEditing?.m === m;
+
+                      return (
+                        <td
+                          key={m}
+                          onMouseDown={(e) => handleCellMouseDown(h, m, e)}
+                          onMouseEnter={() => handleCellMouseEnter(h, m)}
+                          onDoubleClick={() => handleCellDoubleClick(h, m)}
+                          title={
+                            isLiveCell
+                              ? `Current Interval: ${liveWindowStart} – ${liveWindowEnd} (Hr ${liveHour + 1} :${INTERVAL_HEADERS[liveCol]})`
+                              : undefined
+                          }
+                          className="h-[20px] cursor-cell overflow-hidden border-b border-r p-0 transition-colors"
+                          style={{
+                            borderColor: isLiveCell ? '#F59E0B' : borderColor,
+                            backgroundColor: isLiveCell
+                              ? isSelected
+                                ? 'rgba(245, 158, 11, 0.48)'
+                                : 'rgba(245, 158, 11, 0.34)'
+                              : isSelected
+                                ? selectedTint
+                                : val > 0
+                                  ? gridTint
+                                  : 'transparent',
+                            outline: isLiveCell
+                              ? '2px solid #F59E0B'
+                              : isPrimary
+                                ? `2px solid ${gridAccent}`
+                                : 'none',
+                            outlineOffset: '-2px',
+                            boxShadow:
+                              isLiveCell && isPrimary
+                                ? `inset 0 0 0 2px ${gridAccent}`
+                                : isLiveCell
+                                  ? 'inset 0 0 0 1px rgba(254, 243, 199, 0.65)'
+                                  : undefined,
+                            fontWeight: isLiveCell ? 700 : undefined,
+                          }}
+                        >
+                          {isInline ? (
+                            <input
+                              type="text"
+                              autoFocus
+                              value={inlineEditing.text}
+                              onChange={(e) => setInlineEditing({ h, m, text: e.target.value })}
+                              onFocus={(e) => e.currentTarget.select()}
+                              onBlur={() => {
+                                const num = parseFloat(inlineEditing.text);
+                                if (Number.isFinite(num)) {
+                                  applyValueToSelection(num);
+                                }
+                                setInlineEditing(null);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  const num = parseFloat(inlineEditing.text);
+                                  if (Number.isFinite(num)) {
+                                    applyValueToSelection(num);
+                                  }
+                                  setInlineEditing(null);
+                                  gridContainerRef.current?.focus({ preventScroll: true });
+                                } else if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  setInlineEditing(null);
+                                  gridContainerRef.current?.focus({ preventScroll: true });
+                                }
+                              }}
+                              className="h-[19px] w-full bg-transparent p-0 text-center font-grid-nums text-[11px] font-bold leading-[19px] outline-none"
+                              style={{ color: 'var(--theme-text)' }}
+                            />
+                          ) : (
+                            <div className="h-[19px] overflow-hidden whitespace-nowrap p-0 font-semibold leading-[19px]">
+                              {isSelected && typingBuffer ? typingBuffer : formatGridCell(val)}
+                            </div>
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        {isHorizontalTelemetry &&
+          renderColResizeHandle(
+            'gridWidth',
+            'Drag to resize cell grid width',
+            startGridWidthResize(false),
+            () => resetPanelSizeKeys(['gridWidth']),
+            'w-2.5'
+          )}
+      </div>
     </div>
   );
 
-  const blocksCardEl = (
+  const blocksCardEl = showBlocksCard ? (
     <div
-      className={`flex ${isHorizontalTelemetry ? 'min-h-[175px] max-h-[210px]' : 'min-h-[210px] flex-1'} flex-col ${cardFrameClass} p-3.5`}
-      style={{ backgroundColor: cardBg, borderColor }}
+      ref={blocksCardRef}
+      className={`flex min-w-0 flex-col overflow-hidden ${
+        effectiveBlocksHeight !== undefined
+          ? 'shrink-0'
+          : isHorizontalTelemetry
+            ? isMaximized
+              ? 'min-h-[175px]'
+              : 'min-h-[175px] max-h-[210px]'
+            : 'min-h-0 flex-1'
+      } ${cardFrameClass}`}
+      style={{
+        backgroundColor: cardBg,
+        borderColor,
+        padding:
+          effectiveBlocksHeight !== undefined
+            ? `${clampPx(12, blocksScale, 6, 18)}px ${clampPx(14, blocksScale, 8, 20)}px ${isHorizontalTelemetry && isMaximized ? 4 : clampPx(12, blocksScale, 6, 18)}px`
+            : isHorizontalTelemetry && isMaximized
+              ? '14px 14px 4px'
+              : '14px',
+        minHeight: isMaximized ? BLOCKS_MIN_H : undefined,
+        height: effectiveBlocksHeight !== undefined ? effectiveBlocksHeight : undefined,
+        flex: isMaximized && isHorizontalTelemetry ? `${getHorizontalFlexPct('blocks')} 1 0%` : undefined,
+      }}
     >
-      <div className="mb-2 flex shrink-0 items-center justify-between gap-2">
-        <h3 className="font-display text-sm font-extrabold">
+      <div
+        className="flex shrink-0 items-center justify-between gap-2"
+        style={{ marginBottom: effectiveBlocksHeight !== undefined ? clampPx(8, blocksScale, 3, 12) : 8 }}
+      >
+        <h3
+          className="font-display truncate font-extrabold leading-tight"
+          style={
+            effectiveBlocksHeight !== undefined
+              ? { fontSize: clampPx(14, blocksScale, 10.5, 19) }
+              : undefined
+          }
+        >
           {optStyle.isHighContrast ? '01. ' : ''}Compressed Schedule Blocks ({blocks.length})
         </h3>
-        <span className="font-mono-tabular text-[10.5px] font-semibold" style={{ color: 'var(--theme-sub)' }}>
+        <span
+          className="shrink-0 font-mono-tabular font-semibold whitespace-nowrap"
+          style={{
+            color: 'var(--theme-sub)',
+            fontSize: effectiveBlocksHeight !== undefined ? clampPx(10.5, blocksScale, 8.5, 13.5) : 10.5,
+          }}
+        >
           288 intervals
         </span>
       </div>
       <div
-        className={`min-h-[130px] flex-1 overflow-y-auto ${optStyle.subPanelClass}`}
+        className={`min-h-0 flex-1 overflow-y-auto ${optStyle.subPanelClass}`}
         style={{ borderColor, backgroundColor: panelBg }}
       >
-        <table className="w-full border-collapse text-left text-xs">
+        <table
+          className="w-full border-collapse text-left"
+          style={{
+            fontSize: effectiveBlocksHeight !== undefined ? clampPx(12, blocksScale, 9, 15.5) : 12,
+          }}
+        >
           <thead className="sticky top-0 z-10">
             <tr style={{ backgroundColor: 'var(--theme-input)', color: 'var(--theme-text)' }}>
-              <th className="border-b px-3 py-2 text-[11px] font-bold" style={{ borderColor }}>
+              <th
+                className="border-b font-bold"
+                style={{
+                  borderColor,
+                  fontSize: effectiveBlocksHeight !== undefined ? clampPx(11, blocksScale, 8.5, 14) : 11,
+                  padding:
+                    effectiveBlocksHeight !== undefined
+                      ? `${clampPx(7, blocksScale, 3, 10)}px ${clampPx(12, blocksScale, 6, 16)}px`
+                      : '8px 12px',
+                }}
+              >
                 Block
               </th>
-              <th className="border-b px-3 py-2 text-[11px] font-bold" style={{ borderColor }}>
+              <th
+                className="border-b font-bold"
+                style={{
+                  borderColor,
+                  fontSize: effectiveBlocksHeight !== undefined ? clampPx(11, blocksScale, 8.5, 14) : 11,
+                  padding:
+                    effectiveBlocksHeight !== undefined
+                      ? `${clampPx(7, blocksScale, 3, 10)}px ${clampPx(12, blocksScale, 6, 16)}px`
+                      : '8px 12px',
+                }}
+              >
                 Window
               </th>
-              <th className="border-b px-3 py-2 text-right text-[11px] font-bold" style={{ borderColor }}>
+              <th
+                className="border-b text-right font-bold"
+                style={{
+                  borderColor,
+                  fontSize: effectiveBlocksHeight !== undefined ? clampPx(11, blocksScale, 8.5, 14) : 11,
+                  padding:
+                    effectiveBlocksHeight !== undefined
+                      ? `${clampPx(7, blocksScale, 3, 10)}px ${clampPx(12, blocksScale, 6, 16)}px`
+                      : '8px 12px',
+                }}
+              >
                 Intv.
               </th>
-              <th className="border-b px-3 py-2 text-right text-[11px] font-bold" style={{ borderColor }}>
+              <th
+                className="border-b text-right font-bold"
+                style={{
+                  borderColor,
+                  fontSize: effectiveBlocksHeight !== undefined ? clampPx(11, blocksScale, 8.5, 14) : 11,
+                  padding:
+                    effectiveBlocksHeight !== undefined
+                      ? `${clampPx(7, blocksScale, 3, 10)}px ${clampPx(12, blocksScale, 6, 16)}px`
+                      : '8px 12px',
+                }}
+              >
                 MW
               </th>
             </tr>
           </thead>
           <tbody className="divide-y font-mono-tabular" style={{ borderColor }}>
-            {blocks.map((b, i) => (
-              <tr
-                key={`${b.startIdx}_${i}`}
-                style={{
-                  backgroundColor: i % 2 === 0 ? 'transparent' : 'rgba(128, 128, 128, 0.05)',
-                }}
-              >
-                <td className="px-3 py-1.5 font-semibold" style={{ color: 'var(--theme-sub)' }}>
-                  #{i + 1}
-                </td>
-                <td className="px-3 py-1.5 font-bold whitespace-nowrap" style={{ color: 'var(--theme-text)' }}>
-                  {b.startTime} – {b.endTime}
-                </td>
-                <td className="px-3 py-1.5 text-right font-semibold" style={{ color: 'var(--theme-text)' }}>
-                  {b.intervalCount}
-                </td>
-                <td className="px-3 py-1.5 text-right text-[13px] font-extrabold" style={{ color: 'var(--theme-glow)' }}>
-                  {b.mw.toFixed(2)}
-                </td>
-              </tr>
-            ))}
+            {blocks.map((b, i) => {
+              const tdPad =
+                effectiveBlocksHeight !== undefined
+                  ? `${clampPx(6, blocksScale, 2.5, 9)}px ${clampPx(12, blocksScale, 6, 16)}px`
+                  : '6px 12px';
+              return (
+                <tr
+                  key={`${b.startIdx}_${i}`}
+                  style={{
+                    backgroundColor: i % 2 === 0 ? 'transparent' : 'rgba(128, 128, 128, 0.05)',
+                  }}
+                >
+                  <td className="font-semibold" style={{ color: 'var(--theme-sub)', padding: tdPad }}>
+                    #{i + 1}
+                  </td>
+                  <td className="font-bold whitespace-nowrap" style={{ color: 'var(--theme-text)', padding: tdPad }}>
+                    {b.startTime} – {b.endTime}
+                  </td>
+                  <td className="text-right font-semibold" style={{ color: 'var(--theme-text)', padding: tdPad }}>
+                    {b.intervalCount}
+                  </td>
+                  <td
+                    className="text-right font-extrabold"
+                    style={{
+                      color: 'var(--theme-glow)',
+                      padding: tdPad,
+                      fontSize: effectiveBlocksHeight !== undefined ? clampPx(13, blocksScale, 9.5, 17) : 13,
+                    }}
+                  >
+                    {b.mw.toFixed(2)}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
+      {isHorizontalTelemetry &&
+        renderRowResizeHandle(
+          'blocksHeight',
+          'Drag to stretch or compress Compressed Schedule Blocks',
+          startCardHeightResize('blocksHeight', blocksCardRef, BLOCKS_MIN_H, BLOCKS_MAX_H),
+          () => resetPanelSizeKeys(['blocksHeight'])
+        )}
     </div>
-  );
+  ) : null;
 
-  const clockCardEl = (
+  const clockCardEl = showClockCard ? (
     <div
-      className={`flex shrink-0 flex-col gap-2.5 ${cardFrameClass} p-3.5`}
-      style={{ backgroundColor: cardBg, borderColor }}
+      ref={clockCardRef}
+      className={`flex min-w-0 shrink-0 flex-col overflow-hidden ${cardFrameClass}`}
+      style={{
+        backgroundColor: cardBg,
+        borderColor,
+        padding:
+          effectiveClockHeight !== undefined
+            ? `${clampPx(12, clockScale, 5, 18)}px ${clampPx(14, clockScale, 8, 22)}px ${isHorizontalTelemetry && isMaximized ? 4 : clampPx(12, clockScale, 5, 18)}px`
+            : isHorizontalTelemetry && isMaximized
+              ? '14px 14px 4px'
+              : '14px',
+        gap: effectiveClockHeight !== undefined ? clampPx(10, clockScale, 3, 14) : 10,
+        minHeight: isMaximized ? CLOCK_MIN_H : undefined,
+        height: effectiveClockHeight !== undefined ? effectiveClockHeight : undefined,
+        flex: isMaximized && isHorizontalTelemetry ? `${getHorizontalFlexPct('clock')} 1 0%` : undefined,
+      }}
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Clock className="h-4 w-4 text-amber-500 shrink-0" />
-          <h3 className="font-display text-xs font-bold">
+      <div className="flex shrink-0 items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <Clock
+            className="text-amber-500 shrink-0"
+            style={{
+              width: effectiveClockHeight !== undefined ? clampPx(16, clockScale, 11, 22) : 16,
+              height: effectiveClockHeight !== undefined ? clampPx(16, clockScale, 11, 22) : 16,
+            }}
+          />
+          <h3
+            className="font-display truncate font-bold leading-tight"
+            style={{
+              fontSize: effectiveClockHeight !== undefined ? clampPx(12, clockScale, 9.5, 17) : 12,
+            }}
+          >
             {optStyle.isHighContrast ? '02. ' : ''}Real-Time 24-Hr Clock
           </h3>
         </div>
         {isDaily && (
-          <span className="inline-flex items-center gap-1.5 text-[10.5px] font-bold text-amber-500 dark:text-amber-400 whitespace-nowrap">
-            <span className="h-2.5 w-2.5 rounded-sm border border-amber-500 bg-amber-500/40" />
+          <span
+            className="inline-flex shrink-0 items-center gap-1 font-bold text-amber-500 dark:text-amber-400 whitespace-nowrap"
+            style={{
+              fontSize: effectiveClockHeight !== undefined ? clampPx(10.5, clockScale, 8, 13.5) : 10.5,
+            }}
+          >
+            <span
+              className="rounded-sm border border-amber-500 bg-amber-500/40"
+              style={{
+                width: effectiveClockHeight !== undefined ? clampPx(10, clockScale, 7, 13) : 10,
+                height: effectiveClockHeight !== undefined ? clampPx(10, clockScale, 7, 13) : 10,
+              }}
+            />
             Active Cell
           </span>
         )}
       </div>
 
       <div
-        className={`flex flex-1 flex-col items-center justify-center ${optStyle.subPanelClass} px-4 py-3 text-center`}
-        style={{ backgroundColor: panelBg, borderColor }}
+        className={`flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden ${optStyle.subPanelClass} text-center`}
+        style={{
+          backgroundColor: panelBg,
+          borderColor,
+          padding:
+            effectiveClockHeight !== undefined
+              ? `${clampPx(12, clockScale, 3, 20)}px ${clampPx(16, clockScale, 6, 24)}px`
+              : '12px 16px',
+        }}
       >
         <div
-          className={`font-mono-tabular ${isHorizontalTelemetry ? 'text-3xl xl:text-[38px]' : 'text-4xl sm:text-[42px]'} font-extrabold leading-none tracking-wider`}
-          style={{ color: 'var(--theme-text)' }}
+          className={`font-mono-tabular ${
+            effectiveClockHeight !== undefined
+              ? ''
+              : isHorizontalTelemetry
+                ? 'text-3xl xl:text-[38px]'
+                : 'text-4xl sm:text-[42px]'
+          } font-extrabold leading-none tracking-wider`}
+          style={{
+            color: 'var(--theme-text)',
+            fontSize:
+              effectiveClockHeight !== undefined
+                ? clampPx(isHorizontalTelemetry ? 36 : 40, clockScale, 19, 72)
+                : undefined,
+          }}
         >
           {liveTimeStr}
         </div>
-        <div className="mt-1.5 text-xs font-semibold" style={{ color: 'var(--theme-sub)' }}>
+        <div
+          className="font-semibold leading-tight"
+          style={{
+            color: 'var(--theme-sub)',
+            fontSize: effectiveClockHeight !== undefined ? clampPx(12, clockScale, 8.5, 19) : 12,
+            marginTop: effectiveClockHeight !== undefined ? clampPx(6, clockScale, 2, 10) : 6,
+          }}
+        >
           {liveDateStr}
         </div>
       </div>
 
-      <div className="space-y-1">
-        <div className="flex items-center justify-between text-[10.5px] font-semibold">
-          <span style={{ color: 'var(--theme-sub)' }}>5-Min Interval Progress</span>
-          <span className="font-mono-tabular text-amber-600 dark:text-amber-400">
+      <div
+        className="shrink-0"
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: effectiveClockHeight !== undefined ? clampPx(4, clockScale, 2, 7) : 4,
+        }}
+      >
+        <div
+          className="flex items-center justify-between gap-2 font-semibold leading-tight"
+          style={{
+            fontSize: effectiveClockHeight !== undefined ? clampPx(10.5, clockScale, 8, 14) : 10.5,
+          }}
+        >
+          <span className="truncate" style={{ color: 'var(--theme-sub)' }}>
+            5-Min Interval Progress
+          </span>
+          <span className="shrink-0 font-mono-tabular text-amber-600 dark:text-amber-400">
             Next cell in {countdownStr}
           </span>
         </div>
         <div
-          className="h-1.5 w-full overflow-hidden rounded-full border"
-          style={{ backgroundColor: 'var(--theme-input)', borderColor }}
+          className="w-full overflow-hidden rounded-full border"
+          style={{
+            backgroundColor: 'var(--theme-input)',
+            borderColor,
+            height: effectiveClockHeight !== undefined ? Math.max(4, Math.round(6 * clockScale)) : 6,
+          }}
         >
           <div
             className="h-full rounded-full bg-amber-400 transition-all duration-500"
@@ -2257,26 +3493,56 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
           />
         </div>
       </div>
+      {isHorizontalTelemetry &&
+        renderRowResizeHandle(
+          'clockHeight',
+          'Drag to stretch or compress Real-Time 24-Hr Clock',
+          startCardHeightResize('clockHeight', clockCardRef, CLOCK_MIN_H, CLOCK_MAX_H),
+          () => resetPanelSizeKeys(['clockHeight'])
+        )}
     </div>
-  );
+  ) : null;
 
-  const rtdCardEl = isDaily && rtdTimerEnabled ? (
+  const rtdCardEl = showRtdCard ? (
     <div
-      className={`flex shrink-0 flex-col gap-2 ${cardFrameClass} p-3.5`}
-      style={{ backgroundColor: cardBg, borderColor }}
+      ref={rtdCardRef}
+      className={`flex min-w-0 shrink-0 flex-col overflow-hidden ${cardFrameClass}`}
+      style={{
+        backgroundColor: cardBg,
+        borderColor,
+        padding:
+          effectiveRtdHeight !== undefined
+            ? `${clampPx(12, rtdScale, 5, 18)}px ${clampPx(14, rtdScale, 8, 22)}px ${isHorizontalTelemetry && isMaximized ? 4 : clampPx(12, rtdScale, 5, 18)}px`
+            : isHorizontalTelemetry && isMaximized
+              ? '14px 14px 4px'
+              : '14px',
+        gap: effectiveRtdHeight !== undefined ? clampPx(8, rtdScale, 3, 12) : 8,
+        minHeight: isMaximized ? RTD_MIN_H : undefined,
+        height: effectiveRtdHeight !== undefined ? effectiveRtdHeight : undefined,
+        flex: isMaximized && isHorizontalTelemetry ? `${getHorizontalFlexPct('rtd')} 1 0%` : undefined,
+      }}
     >
-      <div className="flex flex-wrap items-center justify-between gap-1.5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5">
         <div className="flex items-center gap-1.5 min-w-0">
           <Timer
-            className={`h-4 w-4 shrink-0 ${
+            className={`shrink-0 ${
               rtdSchedule.nextChange?.action === 'increase'
                 ? 'text-emerald-500'
                 : rtdSchedule.nextChange?.action === 'decrease'
                   ? 'text-rose-500'
                   : 'text-sky-500'
             }`}
+            style={{
+              width: effectiveRtdHeight !== undefined ? clampPx(16, rtdScale, 11, 22) : 16,
+              height: effectiveRtdHeight !== undefined ? clampPx(16, rtdScale, 11, 22) : 16,
+            }}
           />
-          <h3 className="font-display truncate text-xs font-bold">
+          <h3
+            className="font-display truncate font-bold leading-tight"
+            style={{
+              fontSize: effectiveRtdHeight !== undefined ? clampPx(12, rtdScale, 9.5, 17) : 12,
+            }}
+          >
             {optStyle.isHighContrast ? '03. ' : ''}RTD Dispatch Timer
           </h3>
         </div>
@@ -2291,8 +3557,10 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                 ? 'RTD notification sound is ON (click to mute)'
                 : 'RTD notification sound is OFF (click to enable and test chime)'
             }
-            className="inline-flex h-[24px] items-center gap-1 rounded-lg border px-2 text-[10px] font-bold transition-colors hover:brightness-110"
+            className="inline-flex items-center gap-1 rounded-lg border px-2 font-bold transition-colors hover:brightness-110"
             style={{
+              height: effectiveRtdHeight !== undefined ? clampPx(24, rtdScale, 18, 28) : 24,
+              fontSize: effectiveRtdHeight !== undefined ? clampPx(10, rtdScale, 8, 12) : 10,
               backgroundColor: rtdSoundEnabled ? 'rgba(16, 185, 129, 0.14)' : 'var(--theme-input)',
               borderColor: rtdSoundEnabled ? 'rgba(16, 185, 129, 0.45)' : borderColor,
               color: rtdSoundEnabled ? '#10b981' : 'var(--theme-sub)',
@@ -2310,8 +3578,10 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
             onClick={() => playRtdAlertSound('increase', true)}
             aria-label="Test RTD notification sound"
             title="Play a test RTD chime now"
-            className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-lg border transition-colors hover:brightness-110"
+            className="inline-flex items-center justify-center rounded-lg border transition-colors hover:brightness-110"
             style={{
+              height: effectiveRtdHeight !== undefined ? clampPx(24, rtdScale, 18, 28) : 24,
+              width: effectiveRtdHeight !== undefined ? clampPx(24, rtdScale, 18, 28) : 24,
               backgroundColor: 'var(--theme-input)',
               borderColor,
               color: 'var(--theme-sub)',
@@ -2320,8 +3590,12 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
             <Bell className="h-3 w-3 shrink-0" />
           </button>
           <div
-            className="inline-flex shrink-0 items-center rounded-lg border p-0.5 text-[10px] font-bold"
-            style={{ backgroundColor: 'var(--theme-input)', borderColor }}
+            className="inline-flex shrink-0 items-center rounded-lg border p-0.5 font-bold"
+            style={{
+              backgroundColor: 'var(--theme-input)',
+              borderColor,
+              fontSize: effectiveRtdHeight !== undefined ? clampPx(10, rtdScale, 8, 12) : 10,
+            }}
             role="group"
             aria-label="RTD timing mode"
           >
@@ -2358,51 +3632,88 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
       </div>
 
       {rtdSchedule.nextChange ? (
-        <>
+        <div
+          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+          style={{ gap: effectiveRtdHeight !== undefined ? clampPx(8, rtdScale, 3, 12) : 8 }}
+        >
           <div
-            className={`${optStyle.subPanelClass} px-3 py-2.5 space-y-2`}
-            style={{ backgroundColor: panelBg, borderColor }}
+            className={`shrink-0 ${optStyle.subPanelClass}`}
+            style={{
+              backgroundColor: panelBg,
+              borderColor,
+              padding:
+                effectiveRtdHeight !== undefined
+                  ? `${clampPx(10, rtdScale, 4, 15)}px ${clampPx(12, rtdScale, 6, 16)}px`
+                  : '10px 12px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: effectiveRtdHeight !== undefined ? clampPx(7, rtdScale, 3, 11) : 8,
+            }}
           >
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <div className="flex items-center gap-1 text-xs font-extrabold">
+                <div
+                  className="flex items-center gap-1 font-extrabold leading-tight"
+                  style={{
+                    fontSize: effectiveRtdHeight !== undefined ? clampPx(12, rtdScale, 9, 18) : 12,
+                  }}
+                >
                   {rtdSchedule.nextChange.action === 'increase' ? (
-                    <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
-                      <ArrowUpRight className="h-4 w-4 shrink-0" />
+                    <span className="inline-flex items-center gap-1 truncate text-emerald-600 dark:text-emerald-400">
+                      <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />
                       Increase at {rtdSchedule.nextChange.range.start}
                       {rtdSchedule.nextChange.range.nextDay ? ' (+1d)' : ''}
                     </span>
                   ) : (
-                    <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400">
-                      <ArrowDownRight className="h-4 w-4 shrink-0" />
+                    <span className="inline-flex items-center gap-1 truncate text-rose-600 dark:text-rose-400">
+                      <ArrowDownRight className="h-3.5 w-3.5 shrink-0" />
                       Decrease at {rtdSchedule.nextChange.range.start}
                       {rtdSchedule.nextChange.range.nextDay ? ' (+1d)' : ''}
                     </span>
                   )}
                 </div>
-                <div className="mt-0.5 font-mono-tabular text-[11px] font-bold" style={{ color: 'var(--theme-sub)' }}>
+                <div
+                  className="mt-0.5 truncate font-mono-tabular font-bold leading-tight"
+                  style={{
+                    color: 'var(--theme-sub)',
+                    fontSize: effectiveRtdHeight !== undefined ? clampPx(11, rtdScale, 8.5, 16) : 11,
+                  }}
+                >
                   {formatGridCell(rtdSchedule.nextChange.fromMw)} → {formatGridCell(rtdSchedule.nextChange.toMw)} MW ({formatDeltaMw(rtdSchedule.nextChange.delta)})
                 </div>
               </div>
               <div className="shrink-0 text-right">
                 <div
-                  className={`font-mono-tabular text-xl font-extrabold leading-none ${
+                  className={`font-mono-tabular font-extrabold leading-none ${
                     rtdSchedule.nextChange.action === 'decrease'
                       ? 'text-rose-600 dark:text-rose-400'
                       : 'text-emerald-600 dark:text-emerald-400'
                   }`}
+                  style={{
+                    fontSize: effectiveRtdHeight !== undefined ? clampPx(20, rtdScale, 12.5, 34) : 20,
+                  }}
                 >
                   {formatTimerCountdown(rtdSchedule.nextChange.secLeft)}
                 </div>
-                <div className="mt-0.5 text-[9.5px] font-semibold" style={{ color: 'var(--theme-sub)' }}>
+                <div
+                  className="mt-0.5 font-semibold leading-none"
+                  style={{
+                    color: 'var(--theme-sub)',
+                    fontSize: effectiveRtdHeight !== undefined ? clampPx(9.5, rtdScale, 7.5, 13) : 9.5,
+                  }}
+                >
                   left
                 </div>
               </div>
             </div>
 
             <div
-              className="h-1.5 w-full overflow-hidden rounded-full border"
-              style={{ backgroundColor: 'var(--theme-input)', borderColor }}
+              className="w-full overflow-hidden rounded-full border"
+              style={{
+                backgroundColor: 'var(--theme-input)',
+                borderColor,
+                height: effectiveRtdHeight !== undefined ? Math.max(4, Math.round(6 * rtdScale)) : 6,
+              }}
             >
               <div
                 className={`h-full rounded-full transition-all duration-500 ${
@@ -2414,19 +3725,30 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
           </div>
 
           {rtdSchedule.upcomingChanges.length > 1 && (
-            <div className="space-y-1">
-              <div className="text-[10px] font-bold" style={{ color: 'var(--theme-sub)' }}>
+            <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-hidden">
+              <div
+                className="shrink-0 font-bold leading-tight"
+                style={{
+                  color: 'var(--theme-sub)',
+                  fontSize: effectiveRtdHeight !== undefined ? clampPx(10, rtdScale, 8, 13.5) : 10,
+                }}
+              >
                 Upcoming Changes ({rtdSchedule.upcomingChanges.length - 1})
               </div>
               <div
-                className={`max-h-24 space-y-1 overflow-y-auto ${optStyle.subPanelClass} p-1.5`}
+                className={`${effectiveRtdHeight !== undefined ? 'min-h-0 flex-1' : 'max-h-24'} space-y-1 overflow-y-auto ${optStyle.subPanelClass} p-1.5`}
                 style={{ backgroundColor: panelBg, borderColor }}
               >
                 {rtdSchedule.upcomingChanges.slice(1).map((ch) => (
                   <div
                     key={ch.idx}
-                    className="flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-[10.5px]"
-                    style={{ backgroundColor: cardBg }}
+                    className="flex items-center justify-between gap-2 rounded-lg px-2"
+                    style={{
+                      backgroundColor: cardBg,
+                      fontSize: effectiveRtdHeight !== undefined ? clampPx(10.5, rtdScale, 8.5, 14) : 10.5,
+                      paddingTop: effectiveRtdHeight !== undefined ? clampPx(4, rtdScale, 2, 7) : 4,
+                      paddingBottom: effectiveRtdHeight !== undefined ? clampPx(4, rtdScale, 2, 7) : 4,
+                    }}
                   >
                     <div className="flex items-center gap-1.5 min-w-0">
                       {ch.action === 'increase' ? (
@@ -2456,11 +3778,20 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
               </div>
             </div>
           )}
-        </>
+        </div>
       ) : (
         <div
-          className={`flex items-center justify-between gap-2 ${optStyle.subPanelClass} px-3 py-2.5 text-[11px] font-semibold`}
-          style={{ backgroundColor: panelBg, borderColor, color: 'var(--theme-sub)' }}
+          className={`flex min-h-0 flex-1 items-center justify-between gap-2 overflow-hidden ${optStyle.subPanelClass} font-semibold`}
+          style={{
+            backgroundColor: panelBg,
+            borderColor,
+            color: 'var(--theme-sub)',
+            fontSize: effectiveRtdHeight !== undefined ? clampPx(11, rtdScale, 8.5, 16) : 11,
+            padding:
+              effectiveRtdHeight !== undefined
+                ? `${clampPx(10, rtdScale, 4, 16)}px ${clampPx(12, rtdScale, 6, 16)}px`
+                : '10px 12px',
+          }}
         >
           <div className="flex items-center gap-2 min-w-0">
             <Minus className="h-4 w-4 shrink-0 text-sky-500" />
@@ -2471,24 +3802,90 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
           </span>
         </div>
       )}
+      {isHorizontalTelemetry &&
+        renderRowResizeHandle(
+          'rtdHeight',
+          'Drag to stretch or compress RTD Dispatch Timer',
+          startCardHeightResize('rtdHeight', rtdCardRef, RTD_MIN_H, RTD_MAX_H),
+          () => resetPanelSizeKeys(['rtdHeight'])
+        )}
     </div>
   ) : null;
 
-  const telemetryStackEl = (
-    <div className="flex min-h-0 min-w-0 flex-col gap-2.5">
-      {blocksCardEl}
-      {clockCardEl}
-      {rtdCardEl}
-    </div>
-  );
+  const horizontalCardMap: Record<HorizontalCardId, React.ReactNode> = {
+    blocks: blocksCardEl,
+    clock: clockCardEl,
+    rtd: rtdCardEl,
+  };
 
-  const horizontalTelemetryRowEl = (
-    <div className={`grid gap-2.5 ${isDaily && rtdTimerEnabled ? 'lg:grid-cols-3' : 'lg:grid-cols-2'} items-stretch`}>
-      {blocksCardEl}
-      {clockCardEl}
-      {rtdCardEl}
-    </div>
-  );
+  const telemetryStackEl =
+    visibleHorizontalCardIds.length === 0 ? null : (
+      <div
+        className="flex min-h-0 min-w-0 flex-col overflow-hidden"
+        style={{
+          height: effectiveStackOuterPx,
+          maxHeight: gridHeightPx,
+          gap: isMaximized ? 0 : STACK_GAP_PX,
+        }}
+      >
+        {visibleHorizontalCardIds.map((cid, idx) => (
+          <React.Fragment key={cid}>
+            {idx > 0 &&
+              isMaximized &&
+              renderRowResizeHandle(
+                `vSplit_${visibleHorizontalCardIds[idx - 1]}_${cid}`,
+                'Drag to stretch or compress adjacent panels',
+                startVerticalSplitResize(visibleHorizontalCardIds[idx - 1], cid),
+                () => resetPanelSizeKeys(['vBlocksPct', 'vClockPct', 'vRtdPct', 'vBlocksClockPct'])
+              )}
+            {horizontalCardMap[cid]}
+          </React.Fragment>
+        ))}
+        {isMaximized &&
+          renderRowResizeHandle(
+            'stackHeight',
+            'Drag to resize right panel height (up to bottom of Cell grid)',
+            startStackBottomResize,
+            () => resetPanelSizeKeys(['stackHeight'])
+          )}
+      </div>
+    );
+
+  const horizontalTelemetryRowEl =
+    visibleHorizontalCardIds.length === 0 ? null : isMaximized ? (
+      <div
+        ref={horizontalRowRef}
+        className="flex flex-col gap-2.5 lg:flex-row lg:items-stretch lg:gap-0"
+      >
+        {visibleHorizontalCardIds.map((cid, idx) => (
+          <React.Fragment key={cid}>
+            {idx > 0 &&
+              renderColResizeHandle(
+                `hSplit_${visibleHorizontalCardIds[idx - 1]}_${cid}`,
+                'Drag to resize panel widths',
+                startHorizontalSplitResize(visibleHorizontalCardIds[idx - 1], cid),
+                () => resetPanelSizeKeys(['hBlocksPct', 'hClockPct', 'hRtdPct', 'hBlocksClockPct']),
+                'w-2.5'
+              )}
+            {horizontalCardMap[cid]}
+          </React.Fragment>
+        ))}
+      </div>
+    ) : (
+      <div
+        className={`grid gap-2.5 ${
+          visibleHorizontalCardIds.length === 3
+            ? 'lg:grid-cols-3'
+            : visibleHorizontalCardIds.length === 2
+              ? 'lg:grid-cols-2'
+              : 'lg:grid-cols-1'
+        } items-stretch`}
+      >
+        {visibleHorizontalCardIds.map((cid) => (
+          <React.Fragment key={cid}>{horizontalCardMap[cid]}</React.Fragment>
+        ))}
+      </div>
+    );
 
   return (
     <OptionShell
@@ -2505,6 +3902,22 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
         optStyle.isGlass ? 'rounded-3xl border p-3.5 shadow-xl backdrop-blur-md' : optStyle.isCompact ? 'p-2.5' : 'p-3'
       }`}
     >
+      {/* Warning banner when Firefox Bridge extension is not loaded */}
+      {bridgeChecked && !bridgeStatus.connected && (
+        <div
+          role="alert"
+          className="flex shrink-0 items-center gap-2.5 rounded-2xl border border-amber-500/45 bg-amber-500/12 px-3.5 py-2 text-xs shadow-sm"
+        >
+          <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+          <span className="font-semibold leading-snug text-amber-800 dark:text-amber-200">
+            Firefox extension is not loaded. Open{' '}
+            <span className="font-extrabold text-amber-900 dark:text-amber-300">Menu → Firefox Setup</span>{' '}
+            and run <span className="font-extrabold text-amber-900 dark:text-amber-300">1-Click Firefox Setup</span>{' '}
+            to automatically load the extension into Firefox before using Compliance Graph or Upload File.
+          </span>
+        </div>
+      )}
+
       {/* Explorer / Folder Tabbed Control Shell */}
       <div className="shrink-0">
         <div className="flex flex-wrap items-end gap-2">
@@ -2521,13 +3934,10 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                 borderColor,
                 color: showToolsMenu ? '#ffffff' : 'var(--theme-text)',
               }}
-              title="Menu: RTD Dispatch Timer toggle, Compliance Graph, Firefox Setup & Reset Default"
+              title="Menu: Panel View, Compliance Graph, Firefox Setup & Reset Default"
             >
               <Menu className="h-3.5 w-3.5 shrink-0" />
               <span>Menu</span>
-              {bridgeStatus.connected && bridgeStatus.mpiTabOpen && (
-                <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.95)]" />
-              )}
             </button>
 
             {showToolsMenu && (
@@ -2559,39 +3969,217 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                   </button>
                 </div>
 
-                {/* 1. RTD Dispatch Timer Toggle Switch (panel shows on Daily Nomination only) */}
+                {/* 1. Panel View (collapsible group for Schedule Blocks, Real-Time Clock & RTD Dispatch Timer toggles) */}
+                <div className="space-y-1.5">
+                  <button
+                    type="button"
+                    aria-expanded={showPanelViewMenu}
+                    onClick={() => setShowPanelViewMenu((prev) => !prev)}
+                    className="btn-3d w-full flex items-center justify-between gap-2.5 p-2.5 rounded-xl border text-left transition-all hover:brightness-110 cursor-pointer"
+                    style={{
+                      backgroundColor: showPanelViewMenu ? 'rgba(59, 130, 246, 0.14)' : 'var(--theme-panel)',
+                      borderColor: showPanelViewMenu ? 'rgba(59, 130, 246, 0.45)' : 'var(--theme-border)',
+                    }}
+                    title="Show or hide panel toggle switches"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <LayoutGrid
+                        className="h-4 w-4 shrink-0"
+                        style={{ color: showPanelViewMenu ? 'var(--theme-glow)' : 'var(--theme-sub)' }}
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold leading-snug">Panel View</div>
+                        <div className="text-[10px] truncate" style={{ color: 'var(--theme-sub)' }}>
+                          {blocksPanelEnabled && clockPanelEnabled && rtdTimerEnabled
+                            ? 'All 3 panels ON'
+                            : [
+                                blocksPanelEnabled ? 'Blocks' : null,
+                                clockPanelEnabled ? 'Clock' : null,
+                                rtdTimerEnabled ? 'RTD Timer' : null,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ') || 'All panels hidden'}
+                        </div>
+                      </div>
+                    </div>
+                    <ChevronDown
+                      className={`h-4 w-4 shrink-0 transition-transform duration-200 ${
+                        showPanelViewMenu ? 'rotate-180' : ''
+                      }`}
+                      style={{ color: 'var(--theme-sub)' }}
+                    />
+                  </button>
+
+                  {showPanelViewMenu && (
+                    <div
+                      className="space-y-2 rounded-xl border p-2 animate-fade-in"
+                      style={{
+                        backgroundColor: 'var(--theme-input)',
+                        borderColor: 'var(--theme-border)',
+                      }}
+                    >
+                      {/* Compressed Schedule Blocks Toggle Switch (both tabs) */}
+                      <div
+                        className="flex items-center justify-between gap-3 p-2 rounded-lg border"
+                        style={{ backgroundColor: 'var(--theme-panel)', borderColor: 'var(--theme-border)' }}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Layers
+                            className="h-3.5 w-3.5 shrink-0"
+                            style={{ color: blocksPanelEnabled ? 'var(--theme-glow)' : 'var(--theme-sub)' }}
+                          />
+                          <div className="min-w-0">
+                            <div className="text-[11px] font-bold leading-snug">Schedule Blocks</div>
+                            <div
+                              className="text-[9.5px] truncate"
+                              style={{ color: blocksPanelEnabled ? '#34D399' : 'var(--theme-sub)' }}
+                            >
+                              {blocksPanelEnabled ? 'Panel ON · Both tabs' : 'Panel OFF'}
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={blocksPanelEnabled}
+                          onClick={() => setBlocksPanelEnabled((prev) => !prev)}
+                          className={`relative inline-flex h-5 w-10 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                            blocksPanelEnabled ? 'bg-emerald-500' : 'bg-gray-600'
+                          }`}
+                          title={
+                            blocksPanelEnabled
+                              ? 'Click to hide Compressed Schedule Blocks panel'
+                              : 'Click to show Compressed Schedule Blocks panel'
+                          }
+                        >
+                          <span
+                            className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
+                              blocksPanelEnabled ? 'translate-x-5' : 'translate-x-0'
+                            }`}
+                          />
+                        </button>
+                      </div>
+
+                      {/* Real-Time 24-Hr Clock Toggle Switch (both tabs) */}
+                      <div
+                        className="flex items-center justify-between gap-3 p-2 rounded-lg border"
+                        style={{ backgroundColor: 'var(--theme-panel)', borderColor: 'var(--theme-border)' }}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Clock
+                            className="h-3.5 w-3.5 shrink-0"
+                            style={{ color: clockPanelEnabled ? 'var(--theme-glow)' : 'var(--theme-sub)' }}
+                          />
+                          <div className="min-w-0">
+                            <div className="text-[11px] font-bold leading-snug">Real-Time Clock</div>
+                            <div
+                              className="text-[9.5px] truncate"
+                              style={{ color: clockPanelEnabled ? '#34D399' : 'var(--theme-sub)' }}
+                            >
+                              {clockPanelEnabled ? 'Panel ON · Both tabs' : 'Panel OFF'}
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={clockPanelEnabled}
+                          onClick={() => setClockPanelEnabled((prev) => !prev)}
+                          className={`relative inline-flex h-5 w-10 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                            clockPanelEnabled ? 'bg-emerald-500' : 'bg-gray-600'
+                          }`}
+                          title={
+                            clockPanelEnabled
+                              ? 'Click to hide Real-Time 24-Hr Clock panel'
+                              : 'Click to show Real-Time 24-Hr Clock panel'
+                          }
+                        >
+                          <span
+                            className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
+                              clockPanelEnabled ? 'translate-x-5' : 'translate-x-0'
+                            }`}
+                          />
+                        </button>
+                      </div>
+
+                      {/* RTD Dispatch Timer Toggle Switch (Daily Nomination tab) */}
+                      <div
+                        className="flex items-center justify-between gap-3 p-2 rounded-lg border"
+                        style={{ backgroundColor: 'var(--theme-panel)', borderColor: 'var(--theme-border)' }}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Timer
+                            className="h-3.5 w-3.5 shrink-0"
+                            style={{ color: rtdTimerEnabled ? 'var(--theme-glow)' : 'var(--theme-sub)' }}
+                          />
+                          <div className="min-w-0">
+                            <div className="text-[11px] font-bold leading-snug">RTD Dispatch Timer</div>
+                            <div
+                              className="text-[9.5px] truncate"
+                              style={{ color: rtdTimerEnabled ? '#34D399' : 'var(--theme-sub)' }}
+                            >
+                              {rtdTimerEnabled ? 'Timer ON · Daily tab' : 'Timer OFF'}
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={rtdTimerEnabled}
+                          onClick={() => setRtdTimerEnabled((prev) => !prev)}
+                          className={`relative inline-flex h-5 w-10 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                            rtdTimerEnabled ? 'bg-emerald-500' : 'bg-gray-600'
+                          }`}
+                          title={rtdTimerEnabled ? 'Click to turn RTD Timer OFF' : 'Click to turn RTD Timer ON'}
+                        >
+                          <span
+                            className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
+                              rtdTimerEnabled ? 'translate-x-5' : 'translate-x-0'
+                            }`}
+                          />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Silent MPI Keep-Alive Toggle Switch (always defaults OFF on startup) */}
                 <div
-                  className="flex items-center justify-between gap-3 p-2.5 rounded-xl border shadow-xs"
+                  className="flex items-center justify-between gap-3 p-2.5 rounded-xl border"
                   style={{ backgroundColor: 'var(--theme-panel)', borderColor: 'var(--theme-border)' }}
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <Clock
+                    <Radio
                       className="h-4 w-4 shrink-0"
-                      style={{ color: rtdTimerEnabled ? 'var(--theme-glow)' : 'var(--theme-sub)' }}
+                      style={{ color: mpiKeepAliveEnabled ? '#34D399' : 'var(--theme-sub)' }}
                     />
                     <div className="min-w-0">
-                      <div className="text-xs font-bold leading-snug">RTD Dispatch Timer</div>
+                      <div className="text-xs font-bold leading-snug">MPI Keep-Alive</div>
                       <div
                         className="text-[10px] truncate"
-                        style={{ color: rtdTimerEnabled ? '#34D399' : 'var(--theme-sub)' }}
+                        style={{ color: mpiKeepAliveEnabled ? '#34D399' : 'var(--theme-sub)' }}
                       >
-                        {rtdTimerEnabled ? 'Timer ON · Daily tab' : 'Timer OFF'}
+                        {mpiKeepAliveEnabled ? 'ON · Silent every 3 min' : 'OFF'}
                       </div>
                     </div>
                   </div>
                   <button
                     type="button"
                     role="switch"
-                    aria-checked={rtdTimerEnabled}
-                    onClick={() => setRtdTimerEnabled((prev) => !prev)}
-                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                      rtdTimerEnabled ? 'bg-emerald-500' : 'bg-gray-600'
+                    aria-checked={mpiKeepAliveEnabled}
+                    onClick={() => setMpiKeepAliveEnabled((prev) => !prev)}
+                    className={`relative inline-flex h-5 w-10 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                      mpiKeepAliveEnabled ? 'bg-emerald-500' : 'bg-gray-600'
                     }`}
-                    title={rtdTimerEnabled ? 'Click to turn RTD Timer OFF' : 'Click to turn RTD Timer ON'}
+                    title={
+                      mpiKeepAliveEnabled
+                        ? 'Turn OFF silent MPI Keep-Alive'
+                        : 'Turn ON silent MPI Keep-Alive (keeps open MPI tab active every 3 min)'
+                    }
                   >
                     <span
-                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-                        rtdTimerEnabled ? 'translate-x-5' : 'translate-x-0'
+                      className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
+                        mpiKeepAliveEnabled ? 'translate-x-5' : 'translate-x-0'
                       }`}
                     />
                   </button>
@@ -2691,7 +4279,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                       <div className="min-w-0">
                         <div className="text-xs font-bold leading-snug text-rose-400">Reset Default</div>
                         <div className="text-[10px] truncate" style={{ color: 'var(--theme-sub)' }}>
-                          Reset Option 4 only to defaults
+                          Reset Nomination Updater to default
                         </div>
                       </div>
                     </div>
@@ -2824,6 +4412,44 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                 <FileCode2 className="h-3.5 w-3.5" />
                 Export XML
               </button>
+
+              {(() => {
+                const doneInfo = isDaily ? screenshotDoneByTab.daily : screenshotDoneByTab.dayAhead;
+                return (
+                  <button
+                    type="button"
+                    disabled={screenshotBusy}
+                    onClick={() => void handleTakeScreenshot()}
+                    className={`${optStyle.btnClass} inline-flex items-center gap-1.5 border px-3 py-1.5 text-[11px] font-bold whitespace-nowrap shrink-0 hover:brightness-110 disabled:opacity-60 cursor-pointer ${
+                      doneInfo && !screenshotBusy ? 'border-emerald-500/50 text-emerald-500 dark:text-emerald-300' : ''
+                    }`}
+                    style={{
+                      backgroundColor:
+                        doneInfo && !screenshotBusy ? 'rgba(16, 185, 129, 0.12)' : 'var(--theme-input)',
+                      borderColor: doneInfo && !screenshotBusy ? 'rgba(16, 185, 129, 0.5)' : borderColor,
+                      color: doneInfo && !screenshotBusy ? undefined : 'var(--theme-text)',
+                    }}
+                    title={
+                      doneInfo
+                        ? `Last screenshot saved: ${doneInfo.savedPath} — Click to capture again`
+                        : isDaily
+                          ? 'Screenshot screen to SCREENSHOT/CHANGE NOMINATION/MMDDYYYY/HH.MM.png'
+                          : 'Screenshot screen to SCREENSHOT/DAYAHEAD NOMINATION/MMDDYYYY/DAYAHEAD NOMINATION.png'
+                    }
+                  >
+                    {doneInfo && !screenshotBusy ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                    ) : (
+                      <Camera className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--theme-glow)' }} />
+                    )}
+                    {screenshotBusy
+                      ? 'Capturing MPI...'
+                      : doneInfo
+                        ? `Screenshot Done (${doneInfo.timeStr})`
+                        : 'Screenshot'}
+                  </button>
+                );
+              })()}
             </div>
           </div>
 
@@ -2855,11 +4481,47 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                   ? 'Firefox: Connected · Open "- MPI -" tab in Firefox'
                   : 'Firefox: Not connected — Click "Firefox Setup" to connect'}
             </span>
-            {isDesktop && templateAvailable === false && (
-              <span className="text-red-500 dark:text-red-400">
-                Option4TemplateRaw not found in Registry
-              </span>
-            )}
+            <span className="inline-flex flex-wrap items-center gap-3">
+              {(() => {
+                const extOutdated =
+                  mpiKeepAliveEnabled &&
+                  bridgeStatus.connected &&
+                  !isExtVersionAtLeast(bridgeStatus.extensionVersion || '', MPI_KEEP_ALIVE_MIN_EXT_VERSION);
+                return (
+                  <span
+                    className={`inline-flex items-center gap-1.5 whitespace-nowrap ${
+                      extOutdated
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : mpiKeepAliveEnabled
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : ''
+                    }`}
+                    style={!mpiKeepAliveEnabled && !extOutdated ? { color: 'var(--theme-sub)' } : undefined}
+                    title={
+                      extOutdated
+                        ? `Run Menu → Firefox Setup to update to v${LATEST_FIREFOX_EXT_VERSION_STR} (paused to prevent certificate popup)`
+                        : 'Change MPI Keep-Alive inside Menu'
+                    }
+                  >
+                    <span
+                      className={`h-2 w-2 rounded-full shrink-0 ${
+                        extOutdated
+                          ? 'bg-amber-400'
+                          : mpiKeepAliveEnabled
+                            ? 'bg-emerald-400 shadow-[0_0_7px_rgba(52,211,153,0.85)]'
+                            : 'bg-slate-400/70'
+                      }`}
+                    />
+                    Keep-Alive: {!mpiKeepAliveEnabled ? 'OFF' : extOutdated ? 'ON (Update Ext)' : 'ON'}
+                  </span>
+                );
+              })()}
+              {isDesktop && templateAvailable === false && (
+                <span className="text-red-500 dark:text-red-400">
+                  Option4TemplateRaw not found in Registry
+                </span>
+              )}
+            </span>
           </div>
 
           <div
@@ -2896,29 +4558,53 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
 
       {/* Main Content Layout: adapts telemetry & grid placement per theme */}
       {optStyle.isExecutive ? (
-        <div className="flex flex-col gap-3">
+        <div ref={mainSplitRef} className="flex flex-col gap-3">
           {horizontalTelemetryRowEl}
           {gridCardEl}
         </div>
       ) : optStyle.isConsole ? (
-        <div className="flex flex-col gap-3">
+        <div ref={mainSplitRef} className="flex flex-col gap-3">
           {gridCardEl}
           {horizontalTelemetryRowEl}
         </div>
+      ) : visibleHorizontalCardIds.length === 0 ? (
+        <div ref={mainSplitRef} className="flex min-h-0 flex-1 justify-center">
+          {gridCardEl}
+        </div>
       ) : isTelemetryLeft ? (
-        <div className="grid min-h-0 flex-1 gap-3 lg:grid-cols-[minmax(0,1fr)_auto]">
+        <div
+          ref={mainSplitRef}
+          className={`grid min-h-0 flex-1 ${
+            isMaximized ? 'gap-y-3 lg:grid-cols-[minmax(0,1fr)_12px_auto]' : 'gap-3 lg:grid-cols-[minmax(0,1fr)_auto]'
+          }`}
+        >
           {telemetryStackEl}
+          {renderColResizeHandle(
+            'gridWidth',
+            'Drag to resize cell grid and right panel',
+            startGridWidthResize(true),
+            () => resetPanelSizeKeys(['gridWidth'])
+          )}
           {gridCardEl}
         </div>
       ) : (
         <div
-          className={`grid min-h-0 flex-1 gap-3 lg:grid-cols-[auto_minmax(0,1fr)] ${
-            optStyle.isSplit ? 'lg:divide-x' : ''
+          ref={mainSplitRef}
+          className={`grid min-h-0 flex-1 ${
+            isMaximized
+              ? 'gap-y-3 lg:grid-cols-[auto_12px_minmax(0,1fr)]'
+              : `gap-3 lg:grid-cols-[auto_minmax(0,1fr)] ${optStyle.isSplit ? 'lg:divide-x' : ''}`
           }`}
-          style={optStyle.isSplit ? { borderColor } : undefined}
+          style={!isMaximized && optStyle.isSplit ? { borderColor } : undefined}
         >
           {gridCardEl}
-          <div className={optStyle.isSplit ? 'lg:pl-3 flex flex-col min-h-0 min-w-0' : 'flex flex-col min-h-0 min-w-0'}>
+          {renderColResizeHandle(
+            'gridWidth',
+            'Drag to resize cell grid and right panel',
+            startGridWidthResize(false),
+            () => resetPanelSizeKeys(['gridWidth'])
+          )}
+          <div className={!isMaximized && optStyle.isSplit ? 'lg:pl-3 flex flex-col min-h-0 min-w-0' : 'flex flex-col min-h-0 min-w-0'}>
             {telemetryStackEl}
           </div>
         </div>
@@ -3120,30 +4806,53 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
               </p>
 
               <div className="space-y-3 border-t pt-4" style={{ borderColor: 'var(--theme-border)' }}>
-                <button
-                  type="button"
-                  disabled={extSetupBusy}
-                  onClick={() => void handleQuickFirefoxSetup()}
-                  className="btn-3d flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-2.5 text-sm font-extrabold text-white shadow-lg disabled:opacity-60"
-                  style={{ backgroundColor: bridgeStatus.connected ? '#059669' : 'var(--theme-acc1)' }}
-                >
-                  {bridgeStatus.connected ? (
-                    <CheckCircle2 className="h-4 w-4" />
-                  ) : isDesktop ? (
-                    <PlugZap className="h-4 w-4" />
-                  ) : (
-                    <Download className="h-4 w-4" />
-                  )}
-                  {extSetupBusy
-                    ? bridgeStatus.connected
-                      ? 'Checking connection...'
-                      : 'Setting up Firefox...'
-                    : bridgeStatus.connected
-                      ? 'Connected — Refresh Status'
-                      : isDesktop
-                        ? '1-Click Firefox Setup'
-                        : 'Download Firefox Bridge'}
-                </button>
+                {(() => {
+                  const extNeedsUpdate =
+                    bridgeStatus.connected &&
+                    !isExtVersionAtLeast(
+                      bridgeStatus.extensionVersion || '',
+                      LATEST_FIREFOX_EXT_VERSION
+                    );
+                  const isReadyCurrent = bridgeStatus.connected && !extNeedsUpdate;
+                  return (
+                    <button
+                      type="button"
+                      disabled={extSetupBusy}
+                      onClick={() => void handleQuickFirefoxSetup()}
+                      className="btn-3d flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-2.5 text-sm font-extrabold text-white shadow-lg disabled:opacity-60"
+                      style={{
+                        backgroundColor: isReadyCurrent
+                          ? '#059669'
+                          : extNeedsUpdate
+                            ? '#D97706'
+                            : 'var(--theme-acc1)',
+                      }}
+                    >
+                      {isReadyCurrent ? (
+                        <CheckCircle2 className="h-4 w-4" />
+                      ) : isDesktop ? (
+                        <PlugZap className="h-4 w-4" />
+                      ) : (
+                        <Download className="h-4 w-4" />
+                      )}
+                      {extSetupBusy
+                        ? isReadyCurrent
+                          ? 'Checking connection...'
+                          : extNeedsUpdate
+                            ? 'Updating Firefox extension...'
+                            : 'Setting up Firefox...'
+                        : isReadyCurrent
+                          ? 'Connected — Refresh Status'
+                          : extNeedsUpdate
+                            ? isDesktop
+                              ? `Update Extension to v${LATEST_FIREFOX_EXT_VERSION_STR}`
+                              : `Download Extension v${LATEST_FIREFOX_EXT_VERSION_STR}`
+                            : isDesktop
+                              ? '1-Click Firefox Setup'
+                              : 'Download Firefox Bridge'}
+                    </button>
+                  );
+                })()}
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
@@ -3234,7 +4943,22 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
               <p className="whitespace-pre-line text-xs leading-relaxed" style={{ color: 'var(--theme-text)' }}>
                 {noticeDialog.message}
               </p>
-              <div className="flex justify-end">
+              <div className="flex items-center justify-end gap-2">
+                {isDesktop && noticeDialog.folderPath && window.desktopAPI?.openFolder && (
+                  <button
+                    type="button"
+                    onClick={() => void window.desktopAPI?.openFolder?.(noticeDialog.folderPath!)}
+                    className="btn-3d inline-flex items-center gap-1.5 rounded-2xl border px-4 py-2 text-xs font-bold cursor-pointer hover:brightness-110"
+                    style={{
+                      backgroundColor: 'var(--theme-input)',
+                      borderColor: 'var(--theme-border)',
+                      color: 'var(--theme-text)',
+                    }}
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" style={{ color: 'var(--theme-glow)' }} />
+                    Open Folder
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setNoticeDialog(null)}
@@ -4150,91 +5874,109 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                   )}
                 </div>
 
-                {/* Compliance Intervals Table (Newest First — Includes Probable Breach Flag) */}
+                {/* Compliance Intervals Pop-Up Trigger Button */}
                 {sortedPoints.length > 0 && (
-                  <div
-                    className="overflow-hidden rounded-2xl border"
-                    style={{ backgroundColor: 'var(--theme-panel)', borderColor: 'var(--theme-border)' }}
-                  >
-                    <div
-                      className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-[11px] font-bold"
-                      style={{ borderColor: 'var(--theme-border)' }}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={openComplianceIntervalsPopup}
+                      className="btn-3d inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-extrabold transition-all hover:brightness-110 cursor-pointer"
+                      style={{
+                        backgroundColor: showComplianceIntervalsPopup
+                          ? 'rgba(59, 130, 246, 0.2)'
+                          : 'var(--theme-panel)',
+                        borderColor: showComplianceIntervalsPopup
+                          ? 'rgba(59, 130, 246, 0.55)'
+                          : 'var(--theme-border)',
+                        color: 'var(--theme-text)',
+                      }}
                     >
+                      <Table2
+                        className="h-4 w-4 shrink-0"
+                        style={{ color: showComplianceIntervalsPopup ? '#60A5FA' : 'var(--theme-glow)' }}
+                      />
                       <span>Compliance Intervals ({sortedPoints.length})</span>
-                      <span style={{ color: 'var(--theme-sub)' }}>
-                        Showing Interval End, Market DOT, Actual Output &amp; Probable Breach Flag
+                      <span
+                        className="text-[10px] font-semibold"
+                        style={{ color: 'var(--theme-sub)' }}
+                      >
+                        {showComplianceIntervalsPopup
+                          ? '· Close Window'
+                          : isDesktop
+                            ? '· Open Separate Movable Window'
+                            : '· Open Movable Table'}
                       </span>
-                    </div>
-                    <div className="max-h-[190px] overflow-auto">
-                      <table className="w-full min-w-[460px] border-collapse text-left text-[11px]">
-                        <thead className="sticky top-0 z-10" style={{ backgroundColor: 'var(--theme-input)' }}>
-                          <tr>
-                            <th className="border-b px-4 py-2 font-extrabold" style={{ borderColor: 'var(--theme-border)' }}>
-                              {complianceData?.complianceColumns?.intervalHeader || 'Interval End'}
-                            </th>
-                            <th className="border-b px-4 py-2 font-extrabold text-sky-300" style={{ borderColor: 'var(--theme-border)' }}>
-                              Market DOT (MW)
-                            </th>
-                            <th className="border-b px-4 py-2 font-extrabold text-emerald-300" style={{ borderColor: 'var(--theme-border)' }}>
-                              Actual Output (MW)
-                            </th>
-                            <th className="border-b px-4 py-2 font-extrabold text-amber-300" style={{ borderColor: 'var(--theme-border)' }}>
-                              {complianceData?.complianceColumns?.probableBreachHeader || 'Probable Breach Flag'}
-                            </th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {[...sortedPoints].reverse().map((pt, idx) => {
-                            const pbText = String(pt.probableBreach || '').trim();
-                            const pbActive = isComplianceFlagActive(pbText);
-                            const isPickedRow =
-                              targetTimeMinutes !== null &&
-                              parseIntervalMinutes(pt.intervalEnd) === targetTimeMinutes;
-                            return (
-                              <tr
-                                key={`${pt.intervalEnd}_${idx}`}
-                                className={isPickedRow ? 'bg-sky-500/15' : 'hover:bg-white/5'}
-                                style={{ borderBottom: '1px solid var(--theme-border)' }}
-                              >
-                                <td className="px-4 py-1.5 font-mono-tabular font-bold">
-                                  {pt.intervalEnd}
-                                  {isPickedRow && (
-                                    <span className="ml-1.5 rounded bg-sky-500/25 px-1 py-0.5 text-[9px] font-extrabold text-sky-300">
-                                      PICKED
-                                    </span>
-                                  )}
-                                </td>
-                                <td className="px-4 py-1.5 font-mono-tabular text-sky-300">
-                                  {pt.marketDot !== null ? pt.marketDot.toFixed(2) : '--'}
-                                </td>
-                                <td className="px-4 py-1.5 font-mono-tabular text-emerald-300">
-                                  {pt.actualOutput !== null ? pt.actualOutput.toFixed(2) : '--'}
-                                </td>
-                                <td className="px-4 py-1.5 font-mono-tabular">
-                                  {pbText ? (
-                                    <span
-                                      className={
-                                        pbActive
-                                          ? 'inline-block rounded-md border border-amber-500/40 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-300'
-                                          : 'font-semibold opacity-75'
-                                      }
-                                    >
-                                      {pbText}
-                                    </span>
-                                  ) : (
-                                    <span style={{ color: 'var(--theme-sub)' }}>--</span>
-                                  )}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
+                    </button>
                   </div>
                 )}
               </div>
             </div>
+
+            {/* Web fallback: Movable Floating Pop-Up Window for Compliance Intervals (Desktop uses detached OS BrowserWindow so it drags outside the app) */}
+            {!isDesktop &&
+              showComplianceIntervalsPopup &&
+              sortedPoints.length > 0 &&
+              createPortal(
+                <div
+                  ref={compliancePopupRef}
+                  role="dialog"
+                  aria-label="Compliance Intervals Table"
+                  className="fixed z-[999] flex w-[840px] max-w-[96vw] max-h-[82vh] flex-col overflow-hidden rounded-2xl border shadow-2xl animate-fade-in"
+                  style={{
+                    left: compliancePopupPos ? compliancePopupPos.x : 24,
+                    top: compliancePopupPos ? compliancePopupPos.y : 64,
+                    backgroundColor: 'var(--theme-card)',
+                    borderColor: 'var(--theme-border)',
+                    color: 'var(--theme-text)',
+                    boxShadow: '0 24px 48px -12px rgba(0, 0, 0, 0.78)',
+                  }}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div
+                    onPointerDown={startCompliancePopupDrag}
+                    className="flex shrink-0 cursor-move select-none items-center justify-between gap-3 border-b px-4 py-2.5"
+                    style={{
+                      backgroundColor: 'var(--theme-panel)',
+                      borderColor: 'var(--theme-border)',
+                    }}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Move className="h-4 w-4 shrink-0" style={{ color: 'var(--theme-glow)' }} />
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-extrabold leading-tight">
+                          Compliance Intervals ({sortedPoints.length})
+                        </div>
+                        <div className="truncate text-[10px]" style={{ color: 'var(--theme-sub)' }}>
+                          Drag header to move · Newest first
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={() => setShowComplianceIntervalsPopup(false)}
+                      className="rounded-lg border p-1.5 hover:bg-white/10 cursor-pointer"
+                      style={{ borderColor: 'var(--theme-border)' }}
+                      aria-label="Close Compliance Intervals window"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="min-h-0 flex-1 overflow-auto">
+                    <ComplianceIntervalsTable
+                      points={sortedPoints}
+                      intervalHeader={complianceData?.complianceColumns?.intervalHeader || 'Interval End'}
+                      probableBreachHeader={
+                        complianceData?.complianceColumns?.probableBreachHeader ||
+                        'Probable Breach Flag'
+                      }
+                      targetTimeMinutes={targetTimeMinutes}
+                    />
+                  </div>
+                </div>,
+                document.body
+              )}
           </div>
         );
       })()}

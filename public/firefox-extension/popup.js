@@ -74,7 +74,7 @@ inspectBtn.addEventListener('click', async () => {
   try {
     await navigator.clipboard.writeText(text);
     lastMsgEl.textContent = info && info.ok
-      ? `Copied v${info.extensionVersion || '1.9.11'} selectors to clipboard!`
+      ? `Copied v${info.extensionVersion || '1.9.16'} selectors to clipboard!`
       : (info && info.message) || 'Could not inspect tab.';
   } catch {
     lastMsgEl.textContent = (info && info.message) || 'Clipboard blocked.';

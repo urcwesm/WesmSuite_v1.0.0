@@ -1,13 +1,13 @@
 @echo off
 setlocal
-TITLE URC-WESM Suite v1.0.5 - Fast Standalone EXE Builder
+TITLE URC-WESM Suite v1.0.6 - Fast Standalone EXE Builder
 COLOR 0A
 cd /d "%~dp0"
 set "IN_ELECTRON=0"
 set "FAILED_STEP="
 
 echo ========================================================
-echo   URC-WESM Suite v1.0.5 - Fast Standalone EXE Builder
+echo   URC-WESM Suite v1.0.6 - Fast Standalone EXE Builder
 echo   Frameless Fixed 1140x780 Window - No Terminal
 echo ========================================================
 echo.

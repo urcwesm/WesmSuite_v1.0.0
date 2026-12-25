@@ -1,8 +1,8 @@
 {
   "name": "urc-wesm-suite-desktop",
   "productName": "URC-WESM Suite",
-  "version": "1.0.5",
-  "description": "URC-WESM Suite v1.0.5 Standalone Desktop Application",
+  "version": "1.0.6",
+  "description": "URC-WESM Suite v1.0.6 Standalone Desktop Application",
   "main": "main.cjs",
   "author": "URC KBFPP WESM Operations",
   "scripts": {
@@ -51,7 +51,7 @@
     },
     "portable": {
       "artifactName": "URC-WESM-Suite.exe",
-      "unpackDirName": "URC-WESM-Suite-v1.0.5"
+      "unpackDirName": "URC-WESM-Suite-v1.0.6"
     }
   }
 }

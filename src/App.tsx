@@ -36,7 +36,18 @@ declare global {
         baseDir: string;
         subfolderSegments: string[];
         files: { fileName: string; base64: string }[];
-      }) => Promise<{ ok: boolean; savedDir?: string; fileCount?: number; savedPaths?: string[]; error?: string }>;
+        renameDuplicates?: boolean;
+      }) => Promise<{ ok: boolean; savedDir?: string; fileCount?: number; savedPaths?: string[]; savedFileNames?: string[]; error?: string }>;
+      captureScreen?: (payload?: { point?: { x: number; y: number }; ensureMpiAndClockVisible?: boolean }) => Promise<{ ok: boolean; base64?: string; width?: number; height?: number; error?: string }>;
+      openComplianceWindow?: (payload: ComplianceIntervalsWindowPayload) => Promise<{ ok: boolean; error?: string }>;
+      updateComplianceWindow?: (payload: ComplianceIntervalsWindowPayload) => Promise<{ ok: boolean }>;
+      closeComplianceWindow?: () => Promise<{ ok: boolean }>;
+      getComplianceWindowData?: () => Promise<ComplianceIntervalsWindowPayload | null>;
+      onComplianceWindowData?: (callback: (data: ComplianceIntervalsWindowPayload) => void) => () => void;
+      onComplianceWindowClosed?: (callback: () => void) => () => void;
+      minimizeComplianceWindow?: () => void;
+      toggleMaximizeComplianceWindow?: () => Promise<{ isMaximized: boolean }>;
+      closeComplianceWindowSelf?: () => void;
       selectFile?: (payload?: {
         title?: string;
         initialPath?: string;
@@ -206,6 +217,10 @@ import {
   registerDuplicateConflictResolver,
 } from './utils/outputDirectory';
 import { DashboardLayouts, getLayoutProfile } from './components/DashboardLayouts';
+import {
+  ComplianceIntervalsDesktopApp,
+  ComplianceIntervalsWindowPayload,
+} from './components/ComplianceIntervalsWindow';
 
 const SETTINGS_STORAGE_KEY = 'urc_wesm_app_settings_v1';
 const HISTORY_STORAGE_KEY = 'urc_wesm_generated_history_v1';
@@ -232,6 +247,16 @@ function loadGeneratedHistory(): GeneratedReportRecord[] {
 }
 
 export default function App() {
+  const isComplianceIntervalsPopup =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('popup') === 'compliance-intervals';
+  if (isComplianceIntervalsPopup) {
+    return <ComplianceIntervalsDesktopApp />;
+  }
+  return <MainAppWorkspace />;
+}
+
+function MainAppWorkspace() {
   const [activeTab, setActiveTab] = useState<'dashboard' | 'logsheet' | 'ser' | 'wer' | 'nomination'>('dashboard');
   const [settings, setSettings] = useState<AppSettings>(() => loadAppSettings());
   const [history, setHistory] = useState<GeneratedReportRecord[]>(() => loadGeneratedHistory());
@@ -1035,6 +1060,7 @@ export default function App() {
               <Option4Nomination
                 layoutId={layoutId}
                 outputDirectory={settings.outputDirectory}
+                isMaximized={isMaximized}
                 onBack={() => setActiveTab('dashboard')}
                 windowControls={windowControls}
                 onRecordGenerated={recordGenerated}

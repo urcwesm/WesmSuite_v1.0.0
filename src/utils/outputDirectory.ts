@@ -273,6 +273,7 @@ export async function exportFilesToOutputFolder(params: {
   configuredPath: string;
   fallbackFiles?: { fileName: string; blob: Blob }[];
   downloadFallback?: boolean;
+  renameFileIfDuplicate?: boolean;
 }): Promise<ExportToFolderResult> {
   const {
     files,
@@ -280,6 +281,7 @@ export async function exportFilesToOutputFolder(params: {
     configuredPath,
     fallbackFiles,
     downloadFallback = true,
+    renameFileIfDuplicate = false,
   } = params;
 
   const workingFiles = files.map((f) => ({ ...f }));
@@ -295,7 +297,7 @@ export async function exportFilesToOutputFolder(params: {
         baseDir = await desktopApi.getDefaultOutputFolder();
       }
 
-      if (desktopApi.checkExistingFiles) {
+      if (!renameFileIfDuplicate && desktopApi.checkExistingFiles) {
         const checkRes = await desktopApi.checkExistingFiles({
           baseDir,
           subfolderSegments: targetSegments,
@@ -336,14 +338,19 @@ export async function exportFilesToOutputFolder(params: {
         baseDir,
         subfolderSegments: targetSegments,
         files: payloadFiles,
+        renameDuplicates: renameFileIfDuplicate,
       });
       if (res?.ok && res.savedDir) {
+        const savedNames =
+          Array.isArray(res.savedFileNames) && res.savedFileNames.length > 0
+            ? res.savedFileNames
+            : workingFiles.map((f) => f.fileName);
         return {
           savedToFolder: true,
           folderDisplay: res.savedDir,
           fileCount: res.fileCount ?? workingFiles.length,
           fallbackDownloaded: false,
-          savedFileNames: workingFiles.map((f) => f.fileName),
+          savedFileNames: savedNames,
           savedPaths: Array.isArray(res.savedPaths) ? res.savedPaths : [],
         };
       }
@@ -426,24 +433,42 @@ export async function exportFilesToOutputFolder(params: {
             }
 
             if (existingList.length > 0) {
-              const subDisplay = targetSegments.filter(Boolean).join('\\');
-              const resolved = await resolveFolderConflict({
-                subfolderSegments: targetSegments,
-                parentLabel: subDisplay ? `${handle.name}\\${subDisplay}` : handle.name,
-                duplicateFileNames: existingList,
-                existingFolderNames: siblingDirs,
-              });
-              if (resolved.cancelled) {
-                return {
-                  savedToFolder: false,
-                  folderDisplay: subDisplay ? `${handle.name}\\${subDisplay}` : handle.name,
-                  fileCount: 0,
-                  fallbackDownloaded: false,
-                  cancelled: true,
-                  savedFileNames: [],
-                };
+              if (renameFileIfDuplicate) {
+                for (const f of workingFiles) {
+                  if (allFilesLower.has(f.fileName.toLowerCase())) {
+                    const { stem, ext } = splitFileName(f.fileName);
+                    let n = 1;
+                    while (n < 10000) {
+                      const cand = `${stem} (${n})${ext}`;
+                      if (!allFilesLower.has(cand.toLowerCase())) {
+                        f.fileName = cand;
+                        allFilesLower.add(cand.toLowerCase());
+                        break;
+                      }
+                      n++;
+                    }
+                  }
+                }
+              } else {
+                const subDisplay = targetSegments.filter(Boolean).join('\\');
+                const resolved = await resolveFolderConflict({
+                  subfolderSegments: targetSegments,
+                  parentLabel: subDisplay ? `${handle.name}\\${subDisplay}` : handle.name,
+                  duplicateFileNames: existingList,
+                  existingFolderNames: siblingDirs,
+                });
+                if (resolved.cancelled) {
+                  return {
+                    savedToFolder: false,
+                    folderDisplay: subDisplay ? `${handle.name}\\${subDisplay}` : handle.name,
+                    fileCount: 0,
+                    fallbackDownloaded: false,
+                    cancelled: true,
+                    savedFileNames: [],
+                  };
+                }
+                targetSegments = resolved.subfolderSegments;
               }
-              targetSegments = resolved.subfolderSegments;
             }
           }
         }
@@ -472,7 +497,7 @@ export async function exportFilesToOutputFolder(params: {
   }
 
   // Fallback duplicate check against generated history when no local disk folder is bound (e.g. Web Preview)
-  if (!checkedDisk) {
+  if (!checkedDisk && !renameFileIfDuplicate) {
     const historyLower = getHistoryFileNamesLower();
     const existingList = workingFiles
       .map((f) => f.fileName)

@@ -262,42 +262,18 @@ interface ActiveOutputFolderDisplayProps {
 
 export const ActiveOutputFolderDisplay: React.FC<ActiveOutputFolderDisplayProps> = ({
   folderPath,
-  isDesktop,
-  onOpen,
 }) => {
   const display = folderPath.trim() || 'Browser Downloads';
-  const clickable = isDesktop && Boolean(onOpen);
-
-  if (clickable) {
-    return (
-      <button
-        type="button"
-        onClick={onOpen}
-        title={`Open Output Folder: ${display}`}
-        className="flex w-full items-center gap-2 rounded-xl border px-3 py-2 text-left transition-colors hover:bg-white/5"
-        style={{ backgroundColor: 'var(--theme-input)', borderColor: 'var(--theme-border)' }}
-      >
-        <FolderOpen className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--theme-glow)' }} />
-        <span
-          className="font-mono-tabular min-w-0 flex-1 truncate text-[10px] font-semibold"
-          style={{ color: 'var(--theme-text)' }}
-        >
-          {display}
-        </span>
-      </button>
-    );
-  }
 
   return (
     <div
       title={display}
-      className="flex w-full items-center gap-2 rounded-xl border px-3 py-2"
-      style={{ backgroundColor: 'var(--theme-input)', borderColor: 'var(--theme-border)' }}
+      className="flex w-full items-center gap-1.5 py-0.5 select-text"
     >
       <FolderOpen className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--theme-glow)' }} />
       <span
-        className="font-mono-tabular min-w-0 flex-1 truncate text-[10px] font-semibold"
-        style={{ color: 'var(--theme-text)' }}
+        className="font-mono-tabular min-w-0 flex-1 truncate text-[10.5px] font-medium"
+        style={{ color: 'var(--theme-sub)' }}
       >
         {display}
       </span>

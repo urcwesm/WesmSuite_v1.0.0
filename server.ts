@@ -303,7 +303,7 @@ async function createApp(options: StartServerOptions = {}) {
     >;
     pendingScrapeJob: {
       jobId: string;
-      mode?: 'full' | 'compliance';
+      mode?: 'full' | 'compliance' | 'keepalive' | 'prepare_nomination_view';
       loadIfNeeded?: boolean;
       refreshCompliance?: boolean;
       switchToCompliance?: boolean;
@@ -528,7 +528,34 @@ async function createApp(options: StartServerOptions = {}) {
         ? req.body.targetBrowserTabId
         : undefined;
 
-    const mode = req.body?.mode === 'compliance' ? 'compliance' : 'full';
+    const mode =
+      req.body?.mode === 'compliance'
+        ? 'compliance'
+        : req.body?.mode === 'keepalive'
+          ? 'keepalive'
+          : req.body?.mode === 'prepare_nomination_view'
+            ? 'prepare_nomination_view'
+            : 'full';
+    if (mode === 'keepalive' || mode === 'prepare_nomination_view') {
+      const vm = String(mpiBridgeState.extensionVersion || '').match(/^(\d+)\.(\d+)\.(\d+)/);
+      const minPatch = mode === 'prepare_nomination_view' ? 16 : 14;
+      const extOk =
+        Boolean(vm) &&
+        (Number(vm![1]) > 1 ||
+          (Number(vm![1]) === 1 &&
+            (Number(vm![2]) > 9 || (Number(vm![2]) === 9 && Number(vm![3]) >= minPatch))));
+      if (!extOk) {
+        res.status(409).json({
+          ok: false,
+          code: 'EXTENSION_OUTDATED',
+          message:
+            mode === 'prepare_nomination_view'
+              ? 'Update Firefox MPI Bridge extension to v1.9.16+ before capturing MPI Bid/Offer Nominations.'
+              : 'Update Firefox MPI Bridge extension to v1.9.14+ before using Keep-Alive.',
+        });
+        return;
+      }
+    }
     const loadIfNeeded = Boolean(req.body?.loadIfNeeded);
     const refreshCompliance = Boolean(req.body?.refreshCompliance);
     const switchToCompliance = Boolean(req.body?.switchToCompliance);
@@ -582,12 +609,36 @@ async function createApp(options: StartServerOptions = {}) {
               typeof rawSwitchDebug.lastAction === 'string' ? rawSwitchDebug.lastAction.slice(0, 120) : '',
           }
         : null;
+    const rawBounds = req.body?.windowBounds;
+    const windowBounds =
+      rawBounds &&
+      typeof rawBounds === 'object' &&
+      Number.isFinite(Number(rawBounds.left)) &&
+      Number.isFinite(Number(rawBounds.top)) &&
+      Number.isFinite(Number(rawBounds.width)) &&
+      Number.isFinite(Number(rawBounds.height))
+        ? {
+            left: Math.round(Number(rawBounds.left)),
+            top: Math.round(Number(rawBounds.top)),
+            width: Math.round(Number(rawBounds.width)),
+            height: Math.round(Number(rawBounds.height)),
+          }
+        : null;
     const payload = {
       jobId,
       ok: Boolean(req.body?.ok),
-      mode: req.body?.mode === 'compliance' ? 'compliance' : 'full',
+      mode:
+        req.body?.mode === 'compliance'
+          ? 'compliance'
+          : req.body?.mode === 'keepalive'
+            ? 'keepalive'
+            : req.body?.mode === 'prepare_nomination_view'
+              ? 'prepare_nomination_view'
+              : 'full',
       message: typeof req.body?.message === 'string' ? req.body.message.slice(0, 400) : '',
       capturedAt: typeof req.body?.capturedAt === 'string' ? req.body.capturedAt : new Date().toISOString(),
+      loginRequired: Boolean(req.body?.loginRequired),
+      windowBounds,
       compliancePoints: Array.isArray(req.body?.compliancePoints)
         ? req.body.compliancePoints.slice(0, 350)
         : [],
@@ -611,7 +662,7 @@ async function createApp(options: StartServerOptions = {}) {
       browserTabs: Array.isArray(req.body?.browserTabs) ? req.body.browserTabs.slice(0, 10) : [],
     };
     mpiBridgeState.scrapeResults.set(jobId, payload);
-    if (payload.ok) {
+    if (payload.ok && payload.mode !== 'keepalive' && payload.mode !== 'prepare_nomination_view') {
       mpiBridgeState.latestScrapeData = payload;
     }
     if (mpiBridgeState.scrapeResults.size > 15) {

@@ -940,16 +940,14 @@ export const DashboardLayouts: React.FC<DashboardLayoutsProps> = ({
                   Reset
                 </button>
               </div>
-              <button
-                type="button"
-                onClick={onOpenOutputFolder}
-                className="inline-flex max-w-[240px] items-center gap-1.5 text-[11px] font-medium hover:underline"
+              <div
+                className="inline-flex max-w-[240px] items-center gap-1.5 text-[11px] font-medium select-text"
                 style={{ color: 'var(--theme-sub)' }}
                 title={outputDirectory || 'Browser Downloads'}
               >
                 <FolderOpen className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--theme-glow)' }} />
                 <span className="truncate font-mono-tabular">{outputDirectory || 'Browser Downloads'}</span>
-              </button>
+              </div>
             </div>
           </div>
 
@@ -1047,16 +1045,14 @@ export const DashboardLayouts: React.FC<DashboardLayoutsProps> = ({
                 <CheckSquare className="h-4 w-4" />
               </button>
             )}
-            <button
-              type="button"
-              onClick={onOpenOutputFolder}
-              title={outputDirectory || 'Output Folder'}
-              aria-label="Open output folder"
-              className="flex h-10 w-10 items-center justify-center rounded-none border hover:bg-white/10"
-              style={{ borderColor: 'var(--theme-border)', color: 'var(--theme-text)' }}
+            <div
+              title={outputDirectory || 'Browser Downloads'}
+              aria-label={`Output folder: ${outputDirectory || 'Browser Downloads'}`}
+              className="flex h-10 w-10 items-center justify-center"
+              style={{ color: 'var(--theme-sub)' }}
             >
               <FolderOpen className="h-4 w-4" />
-            </button>
+            </div>
             <button
               type="button"
               onClick={onCloseApp}
@@ -1619,16 +1615,14 @@ export const DashboardLayouts: React.FC<DashboardLayoutsProps> = ({
                 Reset
               </button>
             </div>
-            <button
-              type="button"
-              onClick={onOpenOutputFolder}
-              className="inline-flex max-w-[210px] items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium hover:bg-white/10"
-              style={{ borderColor: 'var(--theme-border)', color: 'var(--theme-sub)' }}
+            <div
+              className="inline-flex max-w-[210px] items-center gap-1.5 text-[11px] font-medium select-text"
+              style={{ color: 'var(--theme-sub)' }}
               title={outputDirectory || 'Browser Downloads'}
             >
               <FolderOpen className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--theme-glow)' }} />
               <span className="truncate font-mono-tabular">{outputDirectory || 'Downloads'}</span>
-            </button>
+            </div>
             <button
               type="button"
               onClick={onCloseApp}
@@ -1826,15 +1820,14 @@ export const DashboardLayouts: React.FC<DashboardLayoutsProps> = ({
                 Reset
               </button>
             </span>
-            <button
-              type="button"
-              onClick={onOpenOutputFolder}
-              className="inline-flex max-w-[240px] items-center gap-1.5 hover:underline"
+            <div
+              className="inline-flex max-w-[240px] items-center gap-1.5 select-text"
               style={{ color: 'var(--theme-text)' }}
+              title={outputDirectory || 'Browser Downloads'}
             >
               <FolderOpen className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--theme-glow)' }} />
               <span className="truncate font-mono-tabular text-[11px]">{outputDirectory || 'Browser Downloads'}</span>
-            </button>
+            </div>
           </div>
         </div>
 

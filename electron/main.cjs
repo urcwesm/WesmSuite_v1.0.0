@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell, dialog, screen, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, screen, clipboard, desktopCapturer } = require('electron');
 const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -18,6 +18,9 @@ process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = 'true';
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 let mainWindow = null;
+let complianceWindow = null;
+let latestComplianceWindowPayload = null;
+let serverBaseUrl = null;
 let serverInstance = null;
 let dragMoveSession = null;
 let dragMoveInterval = null;
@@ -93,7 +96,7 @@ const INSTANT_SPLASH_HTML =
       .box{text-align:center}
       .t{font-size:20px;font-weight:800;letter-spacing:-0.02em}
       .s{margin-top:6px;font-size:12px;color:#94a3b8}
-    </style></head><body><div class="box"><div class="t">URC-WESM Suite v1.0.5</div><div class="s">Opening workspace...</div></div></body></html>`
+    </style></head><body><div class="box"><div class="t">URC-WESM Suite v1.0.6</div><div class="s">Opening workspace...</div></div></body></html>`
   );
 
 function getWindowStatePayload() {
@@ -144,7 +147,7 @@ async function createDesktopWindow() {
     show: true,
     autoHideMenuBar: true,
     backgroundColor: '#090d16',
-    title: 'URC-WESM Suite v1.0.5',
+    title: 'URC-WESM Suite v1.0.6',
     icon: path.join(__dirname, process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -207,6 +210,12 @@ async function createDesktopWindow() {
   mainWindow.on('closed', () => {
     stopDragMove();
     stopDragResize();
+    if (complianceWindow && !complianceWindow.isDestroyed()) {
+      try {
+        complianceWindow.close();
+      } catch {}
+    }
+    complianceWindow = null;
     mainWindow = null;
   });
 
@@ -243,6 +252,7 @@ async function createDesktopWindow() {
     }
   }
   serverInstance = started.server;
+  serverBaseUrl = started.url;
 
   if (!mainWindow || mainWindow.isDestroyed()) return;
 
@@ -648,26 +658,361 @@ ipcMain.handle('desktop:save-files-to-folder', async (_event, payload) => {
 
     fs.mkdirSync(targetDir, { recursive: true });
 
+    const renameDuplicates = Boolean(payload?.renameDuplicates);
+    const existingEntriesLower = new Set(
+      fs
+        .readdirSync(targetDir)
+        .map((n) => String(n || '').toLowerCase())
+    );
+
+    const resolveUniqueFileName = (rawName) => {
+      if (!renameDuplicates || !existingEntriesLower.has(rawName.toLowerCase())) {
+        return rawName;
+      }
+      const dot = rawName.lastIndexOf('.');
+      const stem = dot > 0 ? rawName.slice(0, dot) : rawName;
+      const ext = dot > 0 ? rawName.slice(dot) : '';
+      let counter = 1;
+      while (counter < 10000) {
+        const candidate = `${stem} (${counter})${ext}`;
+        if (!existingEntriesLower.has(candidate.toLowerCase())) {
+          return candidate;
+        }
+        counter++;
+      }
+      return `${stem}_${Date.now()}${ext}`;
+    };
+
     let written = 0;
     const savedPaths = [];
+    const savedFileNames = [];
     for (const f of files) {
       if (!f || typeof f.base64 !== 'string') continue;
       const safeName = sanitizeFileName(f.fileName);
-      const outPath = path.resolve(targetDir, safeName);
+      const finalName = resolveUniqueFileName(safeName);
+      const outPath = path.resolve(targetDir, finalName);
       if (!outPath.startsWith(targetDir + path.sep)) continue;
       const buf = Buffer.from(f.base64, 'base64');
       fs.writeFileSync(outPath, buf);
+      existingEntriesLower.add(finalName.toLowerCase());
       savedPaths.push(outPath);
+      savedFileNames.push(finalName);
       written++;
     }
 
-    return { ok: true, savedDir: targetDir, fileCount: written, savedPaths };
+    return { ok: true, savedDir: targetDir, fileCount: written, savedPaths, savedFileNames };
   } catch (err) {
     return {
       ok: false,
       error: err instanceof Error ? err.message : String(err),
     };
   }
+});
+
+async function bringMpiAndClockWindowsVisibleWin32() {
+  if (process.platform !== 'win32') return;
+  const psScript = `
+Add-Type -TypeDefinition @"
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public class UrcWinZ {
+  public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+  [StructLayout(LayoutKind.Sequential)]
+  public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+  [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+  [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+}
+"@
+$list = New-Object System.Collections.Generic.List[object]
+$cb = [UrcWinZ+EnumProc]{
+  param($hwnd, $lp)
+  if (-not [UrcWinZ]::IsWindowVisible($hwnd)) { return $true }
+  $len = [UrcWinZ]::GetWindowTextLength($hwnd)
+  if ($len -le 0) { return $true }
+  $sb = New-Object System.Text.StringBuilder ($len + 2)
+  [void][UrcWinZ]::GetWindowText($hwnd, $sb, $sb.Capacity)
+  $title = $sb.ToString()
+  $wpid = [uint32]0
+  [void][UrcWinZ]::GetWindowThreadProcessId($hwnd, [ref]$wpid)
+  $pname = ''
+  try { $pname = (Get-Process -Id $wpid -ErrorAction Stop).ProcessName.ToLowerInvariant() } catch {}
+  if ($pname -ne 'firefox' -and $pname -ne 'chrome') { return $true }
+  $rect = New-Object UrcWinZ+RECT
+  [void][UrcWinZ]::GetWindowRect($hwnd, [ref]$rect)
+  $w = $rect.Right - $rect.Left
+  $h = $rect.Bottom - $rect.Top
+  if ($w -lt 100 -or $h -lt 60) { return $true }
+  $mon = [UrcWinZ]::MonitorFromWindow($hwnd, 2)
+  $list.Add([PSCustomObject]@{
+    Hwnd = $hwnd
+    Proc = $pname
+    Title = $title
+    Rect = $rect
+    Width = $w
+    Height = $h
+    Area = $w * $h
+    Mon = $mon
+  })
+  return $true
+}
+[void][UrcWinZ]::EnumWindows($cb, [IntPtr]::Zero)
+
+$fx = $list | Where-Object { $_.Proc -eq 'firefox' -and $_.Title -match '-\\s*MPI\\s*-' } | Select-Object -First 1
+if (-not $fx) {
+  $fx = $list | Where-Object { $_.Proc -eq 'firefox' } | Sort-Object Area -Descending | Select-Object -First 1
+}
+if (-not $fx) { exit 0 }
+
+$flags = [uint32]0x0013
+$TOPMOST = [IntPtr](-1)
+$NOTOPMOST = [IntPtr](-2)
+
+if ([UrcWinZ]::IsIconic($fx.Hwnd)) { [void][UrcWinZ]::ShowWindowAsync($fx.Hwnd, 9) }
+[void][UrcWinZ]::SetWindowPos($fx.Hwnd, $TOPMOST, 0, 0, 0, 0, $flags)
+[void][UrcWinZ]::SetWindowPos($fx.Hwnd, $NOTOPMOST, 0, 0, 0, 0, $flags)
+
+$fxMon = [UrcWinZ]::MonitorFromWindow($fx.Hwnd, 2)
+$fxRect = New-Object UrcWinZ+RECT
+[void][UrcWinZ]::GetWindowRect($fx.Hwnd, [ref]$fxRect)
+$fxArea = [Math]::Max(1, ($fxRect.Right - $fxRect.Left) * ($fxRect.Bottom - $fxRect.Top))
+
+$chromes = $list | Where-Object {
+  $_.Proc -eq 'chrome' -and ([UrcWinZ]::MonitorFromWindow($_.Hwnd, 2) -eq $fxMon)
+} | Sort-Object @{ Expression = { if ($_.Title -match 'clock') { 0 } else { 1 } } }, Area
+
+foreach ($ch in $chromes) {
+  if ([UrcWinZ]::IsIconic($ch.Hwnd)) { [void][UrcWinZ]::ShowWindowAsync($ch.Hwnd, 9) }
+  $cr = New-Object UrcWinZ+RECT
+  [void][UrcWinZ]::GetWindowRect($ch.Hwnd, [ref]$cr)
+  $ix = [Math]::Max(0, [Math]::Min($fxRect.Right, $cr.Right) - [Math]::Max($fxRect.Left, $cr.Left))
+  $iy = [Math]::Max(0, [Math]::Min($fxRect.Bottom, $cr.Bottom) - [Math]::Max($fxRect.Top, $cr.Top))
+  $interArea = $ix * $iy
+  if ($interArea -lt ($fxArea * 0.72)) {
+    [void][UrcWinZ]::SetWindowPos($ch.Hwnd, $TOPMOST, 0, 0, 0, 0, $flags)
+    [void][UrcWinZ]::SetWindowPos($ch.Hwnd, $NOTOPMOST, 0, 0, 0, 0, $flags)
+  }
+}
+`;
+  await new Promise((resolve) => {
+    try {
+      const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+      const child = spawn(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
+        { windowsHide: true }
+      );
+      const timer = setTimeout(() => {
+        try {
+          child.kill();
+        } catch {}
+        resolve();
+      }, 2800);
+      child.on('exit', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      child.on('error', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    } catch {
+      resolve();
+    }
+  });
+}
+
+ipcMain.handle('desktop:capture-screen', async (_event, payload) => {
+  let hidMainWindow = false;
+  try {
+    const pt =
+      payload &&
+      payload.point &&
+      Number.isFinite(Number(payload.point.x)) &&
+      Number.isFinite(Number(payload.point.y))
+        ? { x: Math.round(Number(payload.point.x)), y: Math.round(Number(payload.point.y)) }
+        : null;
+    const targetDisplay = pt
+      ? screen.getDisplayNearestPoint(pt)
+      : mainWindow && !mainWindow.isDestroyed()
+        ? screen.getDisplayMatching(mainWindow.getBounds())
+        : screen.getPrimaryDisplay();
+
+    if (payload && payload.ensureMpiAndClockVisible) {
+      if (
+        mainWindow &&
+        !mainWindow.isDestroyed() &&
+        mainWindow.isVisible() &&
+        !mainWindow.isMinimized()
+      ) {
+        const mainDisplay = screen.getDisplayMatching(mainWindow.getBounds());
+        if (String(mainDisplay.id) === String(targetDisplay.id)) {
+          mainWindow.hide();
+          hidMainWindow = true;
+        }
+      }
+      await bringMpiAndClockWindowsVisibleWin32();
+      await new Promise((r) => setTimeout(r, 180));
+    }
+
+    const scale = targetDisplay.scaleFactor || 1;
+    const width = Math.max(1280, Math.round(targetDisplay.size.width * scale));
+    const height = Math.max(720, Math.round(targetDisplay.size.height * scale));
+    const sources = await desktopCapturer.getSources({
+      types: ['screen'],
+      thumbnailSize: { width, height },
+    });
+    if (!sources || sources.length === 0) {
+      return { ok: false, error: 'No screen source available to capture.' };
+    }
+    const matched =
+      sources.find((s) => String(s.display_id) === String(targetDisplay.id)) || sources[0];
+    const pngBuf = matched.thumbnail.toPNG();
+    if (!pngBuf || pngBuf.length === 0) {
+      return { ok: false, error: 'Captured screenshot image was empty.' };
+    }
+    return {
+      ok: true,
+      base64: pngBuf.toString('base64'),
+      width: matched.thumbnail.getSize().width,
+      height: matched.thumbnail.getSize().height,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  } finally {
+    if (hidMainWindow && mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        mainWindow.show();
+        mainWindow.focus();
+      } catch {}
+    }
+  }
+});
+
+ipcMain.handle('desktop:open-compliance-window', async (_event, payload) => {
+  try {
+    latestComplianceWindowPayload = payload || null;
+    if (complianceWindow && !complianceWindow.isDestroyed()) {
+      try {
+        complianceWindow.webContents.send('desktop:compliance-window-data', latestComplianceWindowPayload);
+      } catch {}
+      if (complianceWindow.isMinimized()) complianceWindow.restore();
+      complianceWindow.show();
+      complianceWindow.focus();
+      return { ok: true };
+    }
+    if (!serverBaseUrl) {
+      return { ok: false, error: 'Desktop server URL is not ready yet.' };
+    }
+    const bgHex =
+      payload?.themeVars?.card && /^#[0-9a-fA-F]{6}$/.test(payload.themeVars.card)
+        ? payload.themeVars.card
+        : '#0f172a';
+    complianceWindow = new BrowserWindow({
+      width: 880,
+      height: 580,
+      minWidth: 540,
+      minHeight: 320,
+      resizable: true,
+      maximizable: true,
+      minimizable: true,
+      closable: true,
+      frame: false,
+      center: true,
+      show: true,
+      autoHideMenuBar: true,
+      backgroundColor: bgHex,
+      title: 'Compliance Intervals',
+      icon: path.join(__dirname, process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.cjs'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: false,
+        devTools: false,
+      },
+    });
+    complianceWindow.removeMenu();
+    complianceWindow.webContents.on('did-finish-load', () => {
+      if (complianceWindow && !complianceWindow.isDestroyed() && latestComplianceWindowPayload) {
+        try {
+          complianceWindow.webContents.send(
+            'desktop:compliance-window-data',
+            latestComplianceWindowPayload
+          );
+        } catch {}
+      }
+    });
+    complianceWindow.on('closed', () => {
+      complianceWindow = null;
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        try {
+          mainWindow.webContents.send('desktop:compliance-window-closed');
+        } catch {}
+      }
+    });
+    const sep = serverBaseUrl.includes('?') ? '&' : '?';
+    await complianceWindow.loadURL(`${serverBaseUrl}${sep}popup=compliance-intervals`);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+ipcMain.handle('desktop:update-compliance-window', async (_event, payload) => {
+  latestComplianceWindowPayload = payload || null;
+  if (complianceWindow && !complianceWindow.isDestroyed()) {
+    try {
+      complianceWindow.webContents.send('desktop:compliance-window-data', latestComplianceWindowPayload);
+    } catch {}
+  }
+  return { ok: true };
+});
+
+ipcMain.handle('desktop:close-compliance-window', async () => {
+  if (complianceWindow && !complianceWindow.isDestroyed()) {
+    try {
+      complianceWindow.close();
+    } catch {}
+  }
+  complianceWindow = null;
+  return { ok: true };
+});
+
+ipcMain.handle('desktop:get-compliance-window-data', async () => {
+  return latestComplianceWindowPayload;
+});
+
+ipcMain.on('desktop:compliance-window-minimize', (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (win && !win.isDestroyed()) win.minimize();
+});
+
+ipcMain.handle('desktop:compliance-window-toggle-maximize', (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win || win.isDestroyed()) return { isMaximized: false };
+  if (win.isMaximized()) {
+    win.unmaximize();
+  } else {
+    win.maximize();
+  }
+  return { isMaximized: win.isMaximized() };
+});
+
+ipcMain.on('desktop:compliance-window-close', (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (win && !win.isDestroyed()) win.close();
 });
 
 ipcMain.handle('desktop:opt4-get-status', async () => {

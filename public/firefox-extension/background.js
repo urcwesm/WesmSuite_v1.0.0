@@ -1,7 +1,7 @@
 /* global browser */
 'use strict';
 
-const EXTENSION_VERSION = '1.9.11';
+const EXTENSION_VERSION = '1.9.16';
 const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:47821';
 const MPI_TITLE_RE = /-\s*MPI\s*-/i;
 const MPI_URL_RE = /iemop\.ph/i;
@@ -799,6 +799,139 @@ async function processScrapeJob(scrapeJob) {
       return;
     }
 
+    if (scrapeJob.mode === 'keepalive') {
+      let pingRes = null;
+      for (const tab of mpiTabs) {
+        if (typeof tab.id !== 'number') continue;
+        const res = await sendToTab(tab.id, { type: 'URC_KEEP_ALIVE_PING' });
+        if (res && res.ok) {
+          pingRes = res;
+          // Stop after one tab actually refreshed so we never send overlapping server requests
+          if (res.method === 'refresh_btn') break;
+          if (res.method === 'passive_activity') break;
+        }
+      }
+      await reportScrapeResult({
+        jobId: scrapeJob.jobId,
+        ok: Boolean(pingRes && pingRes.ok),
+        mode: 'keepalive',
+        method: pingRes && typeof pingRes.method === 'string' ? pingRes.method : '',
+        capturedAt: new Date().toISOString(),
+        browserTabs: [],
+      });
+      return;
+    }
+
+    if (scrapeJob.mode === 'prepare_nomination_view') {
+      let chosenTab = mpiTabs[0];
+      for (const tab of mpiTabs) {
+        if (typeof tab.id !== 'number') continue;
+        try {
+          const check = await sendToTab(tab.id, { type: 'URC_CHECK_BID_OFFER_STATE' });
+          if (check && check.onBidOffer) {
+            chosenTab = tab;
+            break;
+          }
+          if (check && check.hasBidTab) {
+            chosenTab = tab;
+          }
+        } catch {
+          // try next tab
+        }
+      }
+
+      if (!chosenTab || typeof chosenTab.id !== 'number') {
+        await reportScrapeResult({
+          jobId: scrapeJob.jobId,
+          ok: false,
+          mode: 'prepare_nomination_view',
+          message: 'No open - MPI - tab found in Firefox.',
+          browserTabs: [],
+        });
+        return;
+      }
+
+      // Focus the Firefox window and activate the chosen MPI tab so it appears on screen
+      if (typeof chosenTab.windowId === 'number') {
+        try {
+          const winNow = await browser.windows.get(chosenTab.windowId);
+          await browser.windows.update(chosenTab.windowId, {
+            state: winNow && winNow.state === 'minimized' ? 'normal' : undefined,
+            focused: true,
+          });
+        } catch {}
+      }
+      try {
+        await browser.tabs.update(chosenTab.id, { active: true });
+      } catch {}
+      await new Promise((r) => setTimeout(r, 220));
+
+      let prepRes = await sendToTab(chosenTab.id, {
+        type: 'URC_PREPARE_NOMINATION_VIEW',
+        targetDate: scrapeJob.targetDate || '',
+      });
+
+      // If clicking Bid/Offer or changing the Date/Nominations caused a full page reload,
+      // wait for tab completion and re-run cleanly (up to 2 reload cycles).
+      for (let retry = 0; retry < 2 && (!prepRes || !prepRes.ok); retry++) {
+        const reloadDeadline = Date.now() + 8000;
+        while (Date.now() < reloadDeadline) {
+          await new Promise((r) => setTimeout(r, 350));
+          try {
+            const info = await browser.tabs.get(chosenTab.id);
+            if (info && info.status === 'complete') break;
+          } catch {
+            break;
+          }
+        }
+        await ensureContentScriptInjected(chosenTab.id);
+        await new Promise((r) => setTimeout(r, 450));
+        prepRes = await sendToTab(chosenTab.id, {
+          type: 'URC_PREPARE_NOMINATION_VIEW',
+          targetDate: scrapeJob.targetDate || '',
+        });
+      }
+
+      let windowBounds = undefined;
+      if (typeof chosenTab.windowId === 'number') {
+        try {
+          await browser.windows.update(chosenTab.windowId, { focused: true });
+          await new Promise((r) => setTimeout(r, 240));
+          const finalWin = await browser.windows.get(chosenTab.windowId);
+          if (
+            finalWin &&
+            typeof finalWin.left === 'number' &&
+            typeof finalWin.top === 'number' &&
+            typeof finalWin.width === 'number' &&
+            typeof finalWin.height === 'number'
+          ) {
+            windowBounds = {
+              left: finalWin.left,
+              top: finalWin.top,
+              width: finalWin.width,
+              height: finalWin.height,
+            };
+          }
+        } catch {}
+      }
+
+      await reportScrapeResult({
+        jobId: scrapeJob.jobId,
+        ok: Boolean(prepRes && prepRes.ok),
+        mode: 'prepare_nomination_view',
+        loginRequired: Boolean(prepRes && prepRes.loginRequired),
+        switchedBidOffer: Boolean(prepRes && prepRes.switchedBidOffer),
+        appliedDate: prepRes && typeof prepRes.dateApplied === 'string' ? prepRes.dateApplied : '',
+        switchedNomination: Boolean(prepRes && prepRes.switchedNomination),
+        nominationFound: Boolean(prepRes && prepRes.nominationFound),
+        method: prepRes && typeof prepRes.method === 'string' ? prepRes.method : '',
+        windowBounds,
+        capturedAt: new Date().toISOString(),
+        browserTabs: [],
+      });
+      return;
+    }
+
     if (scrapeJob.mode === 'compliance') {
       let bestCompliance = null;
       // Pass 1: Read directly from any MPI tab that already has Compliance open (never disturb Bid/Offer if 2 tabs exist)
@@ -851,9 +984,10 @@ async function processScrapeJob(scrapeJob) {
           targetDate: scrapeJob.targetDate || '',
           targetTime: scrapeJob.targetTime || '',
         });
-        // If clicking Compliance triggered a full page reload, wait for completion and retry once
+        // If clicking Compliance triggered a full page reload, wait for it to finish and read passively first
+        // (avoids double-clicking Compliance or firing overlapping refresh requests that trigger Login Session Error)
         if (!switchedRes) {
-          const reloadDeadline = Date.now() + 6000;
+          const reloadDeadline = Date.now() + 8000;
           while (Date.now() < reloadDeadline) {
             await new Promise((r) => setTimeout(r, 400));
             try {
@@ -864,12 +998,12 @@ async function processScrapeJob(scrapeJob) {
             }
           }
           await ensureContentScriptInjected(targetId);
-          await new Promise((r) => setTimeout(r, 250));
+          await new Promise((r) => setTimeout(r, 700));
           switchedRes = await sendToTab(targetId, {
             type: 'URC_SCRAPE_COMPLIANCE',
             loadIfNeeded: false,
-            refreshCompliance: Boolean(scrapeJob.refreshCompliance),
-            switchToCompliance: true,
+            refreshCompliance: false,
+            switchToCompliance: false,
             allowFrameRetry: false,
             targetDate: scrapeJob.targetDate || '',
             targetTime: scrapeJob.targetTime || '',
@@ -893,6 +1027,7 @@ async function processScrapeJob(scrapeJob) {
         complianceColumns: bestCompliance?.complianceColumns || null,
         complianceAvailable: Boolean(bestCompliance?.complianceAvailable),
         isComplianceSelected: Boolean(bestCompliance?.isComplianceSelected),
+        loginRequired: Boolean(bestCompliance?.loginRequired),
         method: typeof bestCompliance?.method === 'string' ? bestCompliance.method : '',
         switchDebug: bestCompliance?.switchDebug || null,
         sourceTabTitle: bestCompliance?.title || mpiTabs[0]?.title || '',
@@ -1116,7 +1251,7 @@ browser.runtime.onMessage.addListener((msg) => {
             ok: false,
             title: tab.title,
             url: tab.url || '',
-            error: 'Refresh this tab once to load v1.9.11.',
+            error: 'Refresh this tab once to load v1.9.16.',
           });
         }
       }

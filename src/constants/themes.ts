@@ -1,6 +1,6 @@
 import { AppSettings, ThemeDefinition } from '../types/wesm';
 
-export const APP_DEFAULT_VERSION = '1.0.5';
+export const APP_DEFAULT_VERSION = '1.0.6';
 
 export const THEME_BANK: Record<string, ThemeDefinition> = {
   'Cyber Studio (Dark)': {
@@ -219,6 +219,17 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 
 export const RELEASE_HISTORY = [
   {
+    version: 'v1.0.6',
+    date: 'December 25, 2026',
+    title: 'Option 4 Resize Clamping, Movable Compliance Window, Keep-Alive & MPI Screenshot',
+    notes: [
+      'Option 4 Expand-Mode Drag Resize: Added drag-resize handles in Expand mode only to adjust the Cell grid width and the Schedule Blocks, Real-Time Clock, and RTD Dispatch Timer panels. Text and controls stretch/compress proportionally, resizing the bottom handle updates only the last visible panel, enlarging top panels stays clamped inside the Cell grid height, custom sizes persist across sessions, and double-clicking any handle resets it.',
+      'Detached Compliance Intervals Pop-Out Window: Converted Compliance Intervals inside Compliance Graph into a button that opens a standalone movable window (draggable anywhere across the desktop and outside the main app on multi-monitor setups) with Flag | Counter columns separated by vertical lines under both Compliance Counter and Probation.',
+      'MPI Bid/Offer Screenshot & Dual-Monitor Support (Bridge v1.9.16): Added a Screenshot button in Daily Nomination (saving HH.MM.png to SCREENSHOT\\CHANGE NOMINATION\\MMDDYYYY) and Day Ahead Nomination (saving DAYAHEAD NOMINATION.png to SCREENSHOT\\DAYAHEAD NOMINATION\\MMDDYYYY), auto-renaming duplicate files. Firefox Bridge v1.9.16 automatically focuses the MPI window, opens Bid/Offer, selects your Forecast Date inside the Date Panel, clicks the Nomination tab directly below the Date Panel, and captures whichever monitor displays Firefox.',
+      'Option 4 Panel View & Silent Keep-Alive: Grouped Schedule Blocks, Real-Time Clock, and RTD Dispatch Timer switches under Menu → Panel View, added a silent session-scoped MPI Keep-Alive switch (always OFF at startup), and displayed Output Folder as inline read-only text on the Main Dashboard.',
+    ],
+  },
+  {
     version: 'v1.0.5',
     date: 'December 24, 2026',
     title: 'Collapsible Sidebar, Panel Toggles, Persistence Fix & Option 4 Menu',
@@ -226,7 +237,8 @@ export const RELEASE_HISTORY = [
       'Persistent Desktop Storage Fix: Changed the embedded desktop server from a random port to a fixed local port (47820, with automatic retry/fallback) and flushed checklist updates immediately on click and before close—fixing Checklist, left panel state, settings, and report history resetting on every app restart. Daily checklist items still reset on a new calendar day, and Weekly Event Report resets each new Tuesday week.',
       'Collapsible Left Panel (Classic Desktop Suite): Added a fixed 3-line Menu toggle button in the Main Dashboard header bar that smoothly slides the left panel (Reports Today, Live Clock, Report Checklist, Output Folder, Close Application, and Settings) open and closed with no X button in Classic Desktop Suite (layout_1). The app icon stays fixed inside the expanded left sidebar beside the brand title, and the open/collapsed state is remembered across restarts. Options 1–3 follow the same saved state—hiding their left panel and moving Back to Dashboard plus the module title into the top header when collapsed, while keeping the 3-line toggle button on the Main Dashboard only.',
       'Dashboard Panel Alignment & Visibility Toggles: Aligned Recent Generated Reports and Session Activity Log in Classic Desktop Suite to the exact 2-column width and spacing of the report module cards above, and added a Dashboard Panels section in Settings with persistent toggles to show or hide Report Checklist, Live Clock, Recent Generated Reports, and Session Activity Log across all layouts.',
-      'Option 4 Collapsible Menu & Reset Default: Added a 3-line Menu button on the left beside Daily Nomination (outside the tabs and visible on both tabs) with no yellow dot indicator. RTD Dispatch Timer toggle, Compliance Graph, Firefox Setup, and Reset Default (resets Option 4 only) are accessible on both tabs, while the RTD Dispatch Timer panel displays only on Daily Nomination.',
+      'Option 4 Collapsible Menu, Warning Banner & Reset Default: Added a 3-line Menu button on the left beside Daily Nomination (outside the tabs and visible on both tabs) with no status dot indicator. RTD Dispatch Timer toggle, Compliance Graph, Firefox Setup, and Reset Default (resets Option 4 only) are accessible on both tabs, while the RTD Dispatch Timer panel displays only on Daily Nomination. Added a warning banner instructing users to open Menu → Firefox Setup whenever the Firefox extension is not loaded.',
+      'Firefox MPI Bridge v1.9.12 First-Load Compliance Fix: Guarded against login/session-error pages, removed aggressive double-clicking during tab switching, added a calm settle wait after opening Compliance, and read passively after full-page reloads so opening Compliance Graph on a fresh MPI tab no longer triggers a "Login Session Error" alert.',
     ],
   },
   {
