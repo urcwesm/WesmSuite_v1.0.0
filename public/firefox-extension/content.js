@@ -2,7 +2,7 @@
 'use strict';
 
 (function () {
-  const CONTENT_VERSION = '1.9.16';
+  const CONTENT_VERSION = '1.9.19';
   if (window.__urcWesmMpiBridgeLoaded && window.__urcWesmMpiBridgeVersion === CONTENT_VERSION) {
     return;
   }
@@ -137,12 +137,48 @@
     return out;
   }
 
+  function isInsideUploadDialog(el) {
+    let cur = el;
+    let depth = 0;
+    while (cur && cur.nodeType === 1 && depth < 12) {
+      const idCls = `${cur.id || ''} ${typeof cur.className === 'string' ? cur.className : ''}`;
+      const role = cur.getAttribute ? cur.getAttribute('role') || '' : '';
+      if (
+        role === 'dialog' ||
+        /uploadsubmit|ui-dialog|modal-dialog|dialogcontent|popup/i.test(idCls)
+      ) {
+        return isVisible(cur);
+      }
+      if (/dialog|modal/i.test(idCls)) {
+        try {
+          const txt = (cur.innerText || cur.textContent || '').replace(/\s+/g, ' ');
+          if (/upload\s*&\s*submit|uploadsubmit|choose\s*file|\bbrowse\b/i.test(txt)) {
+            return isVisible(cur);
+          }
+        } catch {}
+      }
+      cur = cur.parentElement;
+      depth++;
+    }
+    return false;
+  }
+
   function findFileInputsDeep(root, ownerDoc, out) {
     if (!root || typeof root.querySelectorAll !== 'function') return;
     try {
       const inputs = root.querySelectorAll('input[type="file"]');
       for (const inp of inputs) {
-        out.push({ input: inp, doc: ownerDoc, visible: isVisible(inp) });
+        const disabled = Boolean(inp.disabled || (inp.getAttribute && inp.getAttribute('aria-disabled') === 'true'));
+        const visible = isVisible(inp);
+        const inUploadDialog = isInsideUploadDialog(inp);
+        const accept = String((inp.getAttribute && inp.getAttribute('accept')) || '').toLowerCase();
+        const xmlFriendly = !accept || /xml|\*\//.test(accept);
+        const score =
+          (disabled ? -200 : 100) +
+          (inUploadDialog ? 60 : 0) +
+          (visible ? 25 : 0) +
+          (xmlFriendly ? 10 : 0);
+        out.push({ input: inp, doc: ownerDoc, visible, disabled, inUploadDialog, score, order: out.length });
       }
       // Also traverse open Shadow DOM roots
       const allEls = root.querySelectorAll('*');
@@ -161,7 +197,10 @@
     for (const doc of docs) {
       findFileInputsDeep(doc, doc, all);
     }
-    all.sort((a, b) => Number(b.visible) - Number(a.visible));
+    all.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return b.order - a.order;
+    });
     return all;
   }
 
@@ -443,16 +482,29 @@
     for (const doc of docs) {
       try {
         const els = doc.querySelectorAll(
-          '[role="dialog"], [id*="dialog" i], [class*="dialog" i], [id*="uploadSubmit" i], [class*="modal" i], [id*="popup" i], [class*="popup" i], [class*="window" i], [class*="overlay" i]'
+          '[role="dialog"], [id*="uploadSubmit" i], [class*="uploadSubmit" i], [id*="dialog" i], [class*="dialog" i], [class*="modal" i], [id*="popup" i], [class*="popup" i]'
         );
         for (const el of els) {
+          if (el.id === 'NewMaster1_UPLOAD' || /_UPLOAD$/i.test(el.id || '')) continue;
           if (!isVisible(el)) continue;
+          const rect = el.getBoundingClientRect();
+          if (rect.width < 80 || rect.height < 40) continue;
+          // Skip giant full-page layout wrappers that only incidentally mention "Upload"
+          const idCls = `${el.id || ''} ${typeof el.className === 'string' ? el.className : ''}`;
+          const isExplicitUploadDialog = /uploadsubmit/i.test(idCls);
+          if (!isExplicitUploadDialog) {
+            const win = doc.defaultView || window;
+            const vw = win.innerWidth || 1280;
+            const vh = win.innerHeight || 720;
+            if (rect.width > vw * 0.96 && rect.height > vh * 0.92 && !el.querySelector('input[type="file"]')) {
+              continue;
+            }
+          }
+          if (isExplicitUploadDialog || el.querySelector('input[type="file"]')) {
+            return true;
+          }
           const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ');
-          const idCls = `${el.id || ''} ${String(el.className || '')}`;
-          if (
-            /upload\s*&\s*submit|uploadsubmit|choose\s*file|\bbrowse\b/i.test(txt) ||
-            /uploadsubmit/i.test(idCls)
-          ) {
+          if (/upload\s*&\s*submit|choose\s*file|\bbrowse\b/i.test(txt)) {
             return true;
           }
         }
@@ -739,43 +791,157 @@
     return { ok: true, mode };
   }
 
-  function assignXmlFileToInput(input, fileName, xmlText) {
-    const FileCtor = input.ownerDocument.defaultView?.File || File;
-    const DataTransferCtor = input.ownerDocument.defaultView?.DataTransfer || DataTransfer;
-    const EventCtor = input.ownerDocument.defaultView?.Event || Event;
-
-    const xmlFile = new FileCtor([xmlText], fileName, {
-      type: 'application/xml',
-      lastModified: Date.now(),
-    });
-    const dt = new DataTransferCtor();
-    dt.items.add(xmlFile);
-    input.files = dt.files;
-
-    input.dispatchEvent(new EventCtor('input', { bubbles: true, composed: true }));
-    input.dispatchEvent(new EventCtor('change', { bubbles: true, composed: true }));
-
+  function readInputFileCount(input) {
     try {
-      input.style.outline = '2px solid #10B981';
-      input.style.outlineOffset = '2px';
+      const pageInput = input.wrappedJSObject || input;
+      const len = pageInput && pageInput.files ? pageInput.files.length : 0;
+      const rawLen = input && input.files ? input.files.length : 0;
+      return Math.max(len, rawLen);
     } catch {
-      // ignore style errors
+      try {
+        return input && input.files ? input.files.length : 0;
+      } catch {
+        return 0;
+      }
     }
+  }
+
+  function assignXmlFileToInput(input, fileName, xmlText) {
+    if (!input) return { ok: false, error: 'Missing file input element.' };
+    const doc = input.ownerDocument || document;
+    const pageWin = doc.defaultView || window;
+    const rawPageWin = pageWin.wrappedJSObject || pageWin;
+    const pageInput = input.wrappedJSObject || input;
+
+    // Clear any previously attached file so re-uploading the same filename triggers onchange cleanly
+    try {
+      if (readInputFileCount(input) > 0) {
+        input.value = '';
+      }
+    } catch {}
+
+    const fireEvents = (EventCtor) => {
+      try {
+        input.dispatchEvent(new EventCtor('input', { bubbles: true, composed: true }));
+      } catch {}
+      try {
+        input.dispatchEvent(new EventCtor('change', { bubbles: true, composed: true }));
+      } catch {
+        try {
+          const ev = doc.createEvent('Event');
+          ev.initEvent('change', true, true);
+          input.dispatchEvent(ev);
+        } catch {}
+      }
+      // Some legacy ASP.NET/JSP portals bind directly to onchange property without addEventListener
+      try {
+        if (typeof pageInput.onchange === 'function') {
+          let ev;
+          try {
+            ev = new rawPageWin.Event('change', { bubbles: true });
+          } catch {
+            ev = undefined;
+          }
+          pageInput.onchange.call(pageInput, ev);
+        }
+      } catch {}
+    };
+
+    const attempts = [
+      // 1. Content-script File + DataTransfer (avoids Firefox Xray Permission denied on raw [xmlText])
+      () => {
+        const xmlFile = new File([xmlText], fileName, {
+          type: 'application/xml',
+          lastModified: Date.now(),
+        });
+        const dt = new DataTransfer();
+        dt.items.add(xmlFile);
+        input.files = dt.files;
+        return Event;
+      },
+      // 2. Page-window File + DataTransfer with cloneInto (true page-compartment File for strict page checks)
+      () => {
+        const FileCtor = rawPageWin.File || pageWin.File || File;
+        const DataTransferCtor = rawPageWin.DataTransfer || pageWin.DataTransfer || DataTransfer;
+        const parts = typeof cloneInto === 'function' ? cloneInto([xmlText], rawPageWin) : [xmlText];
+        const opts =
+          typeof cloneInto === 'function'
+            ? cloneInto({ type: 'application/xml', lastModified: Date.now() }, rawPageWin)
+            : { type: 'application/xml', lastModified: Date.now() };
+        const xmlFile = new FileCtor(parts, fileName, opts);
+        const dt = new DataTransferCtor();
+        dt.items.add(xmlFile);
+        try {
+          pageInput.files = dt.files;
+        } catch {
+          input.files = dt.files;
+        }
+        return rawPageWin.Event || pageWin.Event || Event;
+      },
+      // 3. Prototype files setter fallback (bypasses shadowed input.files properties)
+      () => {
+        const xmlFile = new File([xmlText], fileName, {
+          type: 'text/xml',
+          lastModified: Date.now(),
+        });
+        const dt = new DataTransfer();
+        dt.items.add(xmlFile);
+        const proto = (pageWin.HTMLInputElement && pageWin.HTMLInputElement.prototype) || HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'files')?.set;
+        if (setter) {
+          setter.call(input, dt.files);
+        } else {
+          input.files = dt.files;
+        }
+        return Event;
+      },
+    ];
+
+    let lastErr = '';
+    for (let i = 0; i < attempts.length; i++) {
+      try {
+        const evCtor = attempts[i]();
+        if (readInputFileCount(input) > 0) {
+          fireEvents(evCtor);
+          try {
+            input.style.outline = '2px solid #10B981';
+            input.style.outlineOffset = '2px';
+          } catch {}
+          return { ok: true, method: `assign_${i + 1}` };
+        }
+      } catch (err) {
+        lastErr = err && err.message ? err.message : String(err);
+      }
+    }
+
+    return { ok: false, error: lastErr || 'Browser left input.files empty after assignment.' };
+  }
+
+  function tryAttachToCandidates(candidates, fileName, xmlText) {
+    let lastError = '';
+    for (const cand of candidates) {
+      if (!cand || !cand.input || cand.disabled) continue;
+      const res = assignXmlFileToInput(cand.input, fileName, xmlText);
+      if (res && res.ok) {
+        return { ok: true, target: cand, method: res.method };
+      }
+      if (res && res.error) lastError = res.error;
+    }
+    return { ok: false, target: null, error: lastError };
   }
 
   async function waitForFileInput(timeoutMs) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       const docs = collectAccessibleDocs(document);
-      const found = findFileInputs(docs);
-      if (found.length > 0 && (found[0].visible || Date.now() + 300 >= deadline)) {
-        return found[0];
+      const found = findFileInputs(docs).filter((f) => !f.disabled);
+      if (found.length > 0 && (found[0].inUploadDialog || found[0].visible || Date.now() + 300 >= deadline)) {
+        return found;
       }
       await sleep(220);
     }
     const finalDocs = collectAccessibleDocs(document);
-    const finalFound = findFileInputs(finalDocs);
-    return finalFound[0] || null;
+    return findFileInputs(finalDocs).filter((f) => !f.disabled);
   }
 
   function findIemopUploadIcon(docs) {
@@ -793,23 +959,48 @@
   }
 
   function handleAttachOnlySync(job) {
-    const docs = collectAccessibleDocs(document);
-    const target = findFileInputs(docs)[0] || null;
-    if (!target) return null;
-    assignXmlFileToInput(target.input, job.fileName, job.xmlText);
-    showPageBanner(`Attached ${job.fileName} — Review and click Upload/Submit manually.`, false);
-    lastAction = {
-      at: new Date().toISOString(),
-      method: 'attach_only',
-      ok: true,
-      fileName: job.fileName,
-    };
-    return {
-      ok: true,
-      handledByFrame: true,
-      code: 'ATTACHED',
-      message: `Attached ${job.fileName} in Firefox! Stopped safely before Submit.`,
-    };
+    try {
+      const docs = collectAccessibleDocs(document);
+      const candidates = findFileInputs(docs).filter((f) => !f.disabled);
+      if (candidates.length === 0) return null;
+      const attached = tryAttachToCandidates(candidates, job.fileName, job.xmlText);
+      if (!attached.ok) {
+        lastAction = {
+          at: new Date().toISOString(),
+          method: 'attach_only',
+          ok: false,
+          error: attached.error,
+          fileName: job.fileName,
+        };
+        return {
+          ok: false,
+          handledByFrame: true,
+          code: 'ATTACH_FAILED',
+          message: `Found the file input, but attaching ${job.fileName} failed: ${attached.error}`,
+        };
+      }
+      showPageBanner(`Attached ${job.fileName} — Review and click Upload/Submit manually.`, false);
+      lastAction = {
+        at: new Date().toISOString(),
+        method: attached.method || 'attach_only',
+        ok: true,
+        fileName: job.fileName,
+      };
+      return {
+        ok: true,
+        handledByFrame: true,
+        code: 'ATTACHED',
+        message: `Attached ${job.fileName} in Firefox! Stopped safely before Submit.`,
+      };
+    } catch (err) {
+      const msg = err && err.message ? err.message : String(err);
+      return {
+        ok: false,
+        handledByFrame: true,
+        code: 'ATTACH_FAILED',
+        message: `Error attaching ${job.fileName}: ${msg}`,
+      };
+    }
   }
 
   async function waitForUploadButton(savedSelector, timeoutMs) {
@@ -830,16 +1021,16 @@
     let sawDialog = false;
     while (Date.now() < deadline) {
       const docs = collectAccessibleDocs(document);
-      const found = findFileInputs(docs);
-      if (found.length > 0 && (found[0].visible || Date.now() + 250 >= deadline)) {
-        return { target: found[0], sawDialog: true };
+      const found = findFileInputs(docs).filter((f) => !f.disabled);
+      if (found.length > 0 && (found[0].inUploadDialog || found[0].visible || Date.now() + 250 >= deadline)) {
+        return { targets: found, sawDialog: true };
       }
       if (hasUploadSubmitDialog(docs)) sawDialog = true;
-      await sleep(220);
+      await sleep(200);
     }
     const finalDocs = collectAccessibleDocs(document);
-    const finalFound = findFileInputs(finalDocs);
-    return { target: finalFound[0] || null, sawDialog: sawDialog || hasUploadSubmitDialog(finalDocs) };
+    const finalFound = findFileInputs(finalDocs).filter((f) => !f.disabled);
+    return { targets: finalFound, sawDialog: sawDialog || hasUploadSubmitDialog(finalDocs) };
   }
 
   function isMpiWindowTitle(title) {
@@ -1072,83 +1263,147 @@
   }
 
   async function handleAttachJob(job) {
-    const saved = await getSavedSelectors();
+    try {
+      const saved = await getSavedSelectors();
 
-    // 1. Always switch to the Bid/Offer tab first if the user is on Compliance or any other tab
-    const tabRes = await ensureBidOfferTab(saved.uploadIconSelector);
+      // 1. Always switch to the Bid/Offer tab first if the user is on Compliance or any other tab
+      const tabRes = await ensureBidOfferTab(saved.uploadIconSelector);
 
-    const docs = collectAccessibleDocs(document);
-    let target = findFileInputs(docs)[0] || null;
+      const docs = collectAccessibleDocs(document);
+      let candidates = findFileInputs(docs).filter((f) => !f.disabled);
+      const hasReadyInputNow = () =>
+        candidates.length > 0 && (candidates[0].inUploadDialog || candidates[0].visible);
 
-    // 2. If the Upload & Submit dialog is already open, wait directly for its file input (do NOT re-click Upload Bid)
-    let clickedUploadIcon = false;
-    let clickedInfo = '';
-    let sawDialog = hasUploadSubmitDialog(docs);
-    if ((!target || !target.visible) && sawDialog) {
-      target = await waitForFileInput(4000);
-    }
+      // 2. If the Upload & Submit dialog is already open, wait directly for its file input (do NOT re-click Upload Bid)
+      let clickedUploadIcon = false;
+      let clickedInfo = '';
+      let sawDialog = hasUploadSubmitDialog(docs);
+      if (!hasReadyInputNow() && sawDialog) {
+        candidates = await waitForFileInput(4000);
+      }
 
-    // 3. Trigger Upload Bid icon (#NewMaster1_UPLOAD / saved selector) once
-    if (!target || !target.visible) {
-      const foundBtn = await waitForUploadButton(saved.uploadIconSelector, 3000);
-      const uploadBtn = foundBtn.btn;
-      if (uploadBtn) {
-        clickedUploadIcon = true;
-        clickedInfo = `${foundBtn.source}:${describeElement(uploadBtn)}`;
+      // 3. Trigger Upload Bid icon (#NewMaster1_UPLOAD / saved selector) once (with safe fallback only if no dialog opened)
+      if (!hasReadyInputNow()) {
+        const foundBtn = await waitForUploadButton(saved.uploadIconSelector, 5000);
+        const uploadBtn = foundBtn.btn;
+        if (uploadBtn) {
+          clickedUploadIcon = true;
+          clickedInfo = `${foundBtn.source}:${describeElement(uploadBtn)}`;
 
-        const isIemopUpload =
-          uploadBtn.id === 'NewMaster1_UPLOAD' ||
-          /_UPLOAD$/i.test(uploadBtn.id || '') ||
-          /uploadSubmit|display_sendAction/i.test(uploadBtn.getAttribute('onclick') || '');
+          const isIemopUpload =
+            uploadBtn.id === 'NewMaster1_UPLOAD' ||
+            /_UPLOAD$/i.test(uploadBtn.id || '') ||
+            /uploadSubmit|display_sendAction/i.test(uploadBtn.getAttribute('onclick') || '');
 
-        if (isIemopUpload) {
-          const res = invokeIemopUploadDialog(uploadBtn);
-          if (res.ok) {
-            clickedInfo += `+${res.method}`;
+          let usedMethod = '';
+          if (isIemopUpload) {
+            const res = invokeIemopUploadDialog(uploadBtn);
+            if (res.ok) {
+              usedMethod = res.method;
+              clickedInfo += `+${res.method}`;
+            } else {
+              dispatchPageMouseClick(uploadBtn) || triggerElementClick(uploadBtn);
+              usedMethod = 'pageClick';
+              clickedInfo += `+pageClick(${res.errors.join('; ')})`;
+            }
           } else {
             dispatchPageMouseClick(uploadBtn) || triggerElementClick(uploadBtn);
-            clickedInfo += `+pageClick(${res.errors.join('; ')})`;
+            usedMethod = 'pageClick';
           }
-        } else {
-          dispatchPageMouseClick(uploadBtn) || triggerElementClick(uploadBtn);
+
+          // First wait 2.5s; if neither file input nor Upload & Submit dialog appeared at all, retry ONCE via alternate method
+          let check = await waitForFileInputOrDialog(2500);
+          candidates = check.targets;
+          sawDialog = check.sawDialog;
+
+          if (candidates.length === 0 && !sawDialog) {
+            const retryBtn =
+              findClickableBySelector(collectAccessibleDocs(document), saved.uploadIconSelector) ||
+              findIemopUploadIcon(collectAccessibleDocs(document)) ||
+              uploadBtn;
+            if (retryBtn) {
+              if (isIemopUpload && usedMethod === 'pageEl.onclick') {
+                const host = findDisplaySendActionHost(retryBtn);
+                if (host) {
+                  try {
+                    const args = parseDisplaySendActionArgs(retryBtn.getAttribute ? retryBtn.getAttribute('onclick') : '');
+                    const opts =
+                      typeof cloneInto === 'function' ? cloneInto(args.opts, host.pageWin) : args.opts;
+                    host.fn.call(host.pageWin, args.arg1, args.arg2, args.arg3, args.arg4, opts, args.arg6);
+                    clickedInfo += '+retry:display_sendAction';
+                  } catch {
+                    dispatchPageMouseClick(retryBtn) || triggerElementClick(retryBtn);
+                    clickedInfo += '+retry:pageClick';
+                  }
+                } else {
+                  dispatchPageMouseClick(retryBtn) || triggerElementClick(retryBtn);
+                  clickedInfo += '+retry:pageClick';
+                }
+              } else {
+                triggerElementClick(retryBtn);
+                clickedInfo += '+retry:triggerClick';
+              }
+            }
+            check = await waitForFileInputOrDialog(6500);
+            candidates = check.targets;
+            sawDialog = check.sawDialog;
+          } else if (candidates.length === 0 && sawDialog) {
+            // Dialog IS open — just wait patiently for its file input (never click Upload Bid again)
+            check = await waitForFileInputOrDialog(6500);
+            candidates = check.targets;
+            sawDialog = check.sawDialog || sawDialog;
+          }
         }
-
-        // Wait up to 8s ONCE (do NOT fire a second click that could close/reset the opened dialog)
-        const check = await waitForFileInputOrDialog(8000);
-        target = check.target;
-        sawDialog = check.sawDialog;
       }
-    }
 
-    if (!target) {
-      const finalDocs = collectAccessibleDocs(document);
+      if (candidates.length === 0) {
+        const finalDocs = collectAccessibleDocs(document);
+        return {
+          ok: false,
+          handledByFrame: true,
+          clickedUploadIcon,
+          clickedInfo,
+          sawDialog,
+          frameCount: finalDocs.length,
+          code: clickedUploadIcon ? 'WAIT_FOR_POPUP' : 'INPUT_NOT_FOUND',
+          message: clickedUploadIcon
+            ? `Clicked (${clickedInfo})${sawDialog ? ' and Upload & Submit opened' : ''}, waiting for file input.`
+            : 'Could not find the Upload Bid button in the Bid/Offer tab. Click the Firefox extension icon → "Pick Upload Bid Icon", click that icon once, and try Upload File again.',
+        };
+      }
+
+      // 4. Attach XML directly to the best Browse <input type="file"> (tries all ranked candidates cleanly)
+      const attached = tryAttachToCandidates(candidates, job.fileName, job.xmlText);
+      if (!attached.ok) {
+        return {
+          ok: false,
+          handledByFrame: true,
+          clickedUploadIcon,
+          clickedInfo,
+          code: 'ATTACH_FAILED',
+          message: `Found ${candidates.length} file input(s), but Firefox did not accept ${job.fileName} (${attached.error}). Refresh the - MPI - tab once and retry.`,
+        };
+      }
+      const switchPrefix = tabRes.switched ? 'Switched to Bid/Offer tab and attached' : 'Attached';
+      const doneMsg = `${switchPrefix} ${job.fileName} directly via Browse input — Review and click Submit manually.`;
+      showPageBanner(doneMsg, false);
+
+      return {
+        ok: true,
+        handledByFrame: true,
+        switchedToBidOffer: Boolean(tabRes.switched),
+        code: 'ATTACHED',
+        message: `${switchPrefix} ${job.fileName} in Firefox (no OS file dialog needed)! Stopped safely before Submit.`,
+      };
+    } catch (err) {
+      const msg = err && err.message ? err.message : String(err);
       return {
         ok: false,
         handledByFrame: true,
-        clickedUploadIcon,
-        clickedInfo,
-        sawDialog,
-        frameCount: finalDocs.length,
-        code: clickedUploadIcon ? 'WAIT_FOR_POPUP' : 'INPUT_NOT_FOUND',
-        message: clickedUploadIcon
-          ? `Clicked (${clickedInfo})${sawDialog ? ' and Upload & Submit opened' : ''}, waiting for file input.`
-          : 'Could not find the Upload Bid button in the Bid/Offer tab. Click the Firefox extension icon → "Pick Upload Bid Icon", click that icon once, and try Upload File again.',
+        code: 'ATTACH_ERROR',
+        message: `Error while attaching ${job.fileName} in Firefox: ${msg}`,
       };
     }
-
-    // 3. Attach XML directly to the Browse <input type="file"> (skips OS file dialog so it is 100% mouse-proof)
-    assignXmlFileToInput(target.input, job.fileName, job.xmlText);
-    const switchPrefix = tabRes.switched ? 'Switched to Bid/Offer tab and attached' : 'Attached';
-    const doneMsg = `${switchPrefix} ${job.fileName} directly via Browse input — Review and click Submit manually.`;
-    showPageBanner(doneMsg, false);
-
-    return {
-      ok: true,
-      handledByFrame: true,
-      switchedToBidOffer: Boolean(tabRes.switched),
-      code: 'ATTACHED',
-      message: `${switchPrefix} ${job.fileName} in Firefox (no OS file dialog needed)! Stopped safely before Submit.`,
-    };
   }
 
   function inspectDomSummary() {
@@ -4355,7 +4610,7 @@
             return { ok: true, skipped: true, method: 'login_page' };
           }
 
-          // Never trigger a Refresh/Search button if a file is currently attached waiting for Submit
+          // Check whether a file is currently attached waiting for manual Submit
           const hasPendingFile = docs.some((d) => {
             try {
               return Array.from(d.querySelectorAll('input[type="file"]')).some(
@@ -4365,80 +4620,170 @@
               return false;
             }
           });
-          if (hasPendingFile) {
-            return { ok: true, skipped: true, method: 'pending_upload' };
-          }
 
-          // NEVER call fetch() / XHR / hidden iframes on mTLS portals (IEMOP MPI):
-          // raw fetch() from extension context triggers Firefox's "Identify with Certificate" popup.
-          // Instead, trigger a strict read-only in-page Refresh/Search/Retrieve button using the
-          // page's own native handler, which reuses the active tab's TLS session silently.
-          const STRICT_KEEP_ALIVE_BTN_RE =
-            /^(?:refresh|reload|retrieve|search|query|refresh\s*data|refresh\s*now)$/i;
-          const btnSel =
-            'button, input[type="button"], input[type="submit"], input[type="image"], a, [role="button"], img[title], div[title]';
-          let bestBtn = null;
-          let bestScore = -1;
-          for (const d of docs) {
-            let els = [];
+          // Check whether an Upload & Submit dialog is open right now (never click Refresh over an open upload dialog)
+          const hasDialogOpen = hasUploadSubmitDialog(docs);
+
+          // Always dispatch harmless passive activity so client-side idle timers reset too
+          const dispatchPassiveActivity = () => {
             try {
-              els = d.querySelectorAll(btnSel);
+              const target = document.body || document.documentElement;
+              if (target) {
+                target.dispatchEvent(
+                  new MouseEvent('mousemove', { bubbles: true, cancelable: true, view: window })
+                );
+                target.dispatchEvent(
+                  new Event('scroll', { bubbles: false, cancelable: false })
+                );
+              }
             } catch {
-              continue;
+              // ignore
             }
-            for (const el of els) {
-              if (!isVisible(el)) continue;
-              const rect = el.getBoundingClientRect();
-              if (rect.width > 240 || rect.height > 75 || rect.width < 12 || rect.height < 12) continue;
-              const tgt = String(el.getAttribute('target') || '').toLowerCase();
-              if (tgt === '_blank' || tgt === '_new') continue;
-              const rawOnclick = String(el.getAttribute('onclick') || '');
-              const rawHref = String(el.getAttribute('href') || '');
-              if (/window\.open|openwindow|showmodaldialog/i.test(`${rawOnclick} ${rawHref}`)) continue;
-              const label = cleanText(
-                el.value ||
-                  el.innerText ||
-                  el.textContent ||
-                  el.getAttribute('title') ||
-                  el.getAttribute('alt') ||
-                  el.getAttribute('aria-label') ||
-                  ''
-              );
-              if (!label || label.length > 40) continue;
-              if (SAFE_PORTAL_TAB_DENY_RE.test(label) || POPUP_OR_UNSAFE_BTN_RE.test(label)) continue;
-              if (!STRICT_KEEP_ALIVE_BTN_RE.test(label)) continue;
-              let score = 0;
-              if (/^refresh/i.test(label)) score += 100;
-              else if (/^reload/i.test(label)) score += 90;
-              else if (/^retrieve/i.test(label)) score += 80;
-              else score += 60;
-              const tag = (el.tagName || '').toLowerCase();
-              if (tag === 'button' || tag === 'input' || el.getAttribute('role') === 'button') score += 20;
-              if (score > bestScore) {
-                bestScore = score;
-                bestBtn = el;
+          };
+
+          // Helper: silent page-world same-origin XHR GET (reuses the tab's own TLS/mTLS socket & JSESSIONID cookie;
+          // NEVER uses extension-context fetch() so it won't spawn a separate TLS session or cert modal).
+          const sendPageSameOriginKeepAlive = () =>
+            new Promise((resolve) => {
+              const now = Date.now();
+              if (window.__urcKeepAliveXhrCooldownUntil && now < window.__urcKeepAliveXhrCooldownUntil) {
+                resolve(false);
+                return;
+              }
+              try {
+                const rawWin = window.wrappedJSObject || window;
+                const XhrCtor = rawWin.XMLHttpRequest;
+                if (typeof XhrCtor !== 'function') {
+                  resolve(false);
+                  return;
+                }
+                const targetUrl = new URL(locHref);
+                if (targetUrl.origin !== window.location.origin) {
+                  resolve(false);
+                  return;
+                }
+                const pingUrl = `${targetUrl.origin}${targetUrl.pathname}${targetUrl.search}`;
+                const xhr = new XhrCtor();
+                xhr.open('GET', pingUrl, true);
+                xhr.timeout = 5000;
+                try {
+                  xhr.setRequestHeader('Cache-Control', 'no-cache');
+                  xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+                } catch {
+                  // ignore restricted header error
+                }
+                let done = false;
+                const finish = (ok) => {
+                  if (done) return;
+                  done = true;
+                  resolve(ok);
+                };
+                xhr.onload = () => {
+                  try {
+                    const status = Number(xhr.status) || 0;
+                    const finalUrl = String(xhr.responseURL || '');
+                    const redirectedToLogin = /\/logon\.do\b|\/login\b/i.test(finalUrl);
+                    if (status >= 200 && status < 400 && !redirectedToLogin) {
+                      finish(true);
+                    } else {
+                      window.__urcKeepAliveXhrCooldownUntil = Date.now() + 3 * 60 * 1000;
+                      finish(false);
+                    }
+                  } catch {
+                    finish(false);
+                  }
+                };
+                xhr.onerror = () => {
+                  window.__urcKeepAliveXhrCooldownUntil = Date.now() + 3 * 60 * 1000;
+                  finish(false);
+                };
+                xhr.ontimeout = () => {
+                  finish(false);
+                };
+                xhr.send();
+                setTimeout(() => finish(false), 5500);
+              } catch {
+                window.__urcKeepAliveXhrCooldownUntil = Date.now() + 3 * 60 * 1000;
+                resolve(false);
+              }
+            });
+
+          // 1. If safe (no attached file and no open upload dialog), prefer clicking the page's own
+          // Refresh / Reload / Retrieve / Search toolbar button — handles both text buttons and icon-only _REFRESH controls.
+          if (!hasPendingFile && !hasDialogOpen) {
+            const SAFE_KEEP_ALIVE_RE =
+              /\b(refresh|reload|retrieve|search|query|refresh\s*data|refresh\s*now)\b/i;
+            const UNSAFE_KEEP_ALIVE_RE =
+              /\b(upload|submit|save|delete|remove|clear|cancel|close|logout|logoff|log\s*out|login|log\s*in|sign\s*out|export|download|print|help|detail|details|popup|modal|reset|window\.open|openwindow|showmodaldialog)\b/i;
+            const btnSel =
+              'button, input[type="button"], input[type="submit"], input[type="image"], a, [role="button"], [id*="refresh" i], [id*="reload" i], [title*="refresh" i], [title*="reload" i], [alt*="refresh" i], img[title], div[title], [onclick*="refresh" i]';
+            let bestBtn = null;
+            let bestScore = -1;
+            for (const d of docs) {
+              let els = [];
+              try {
+                els = d.querySelectorAll(btnSel);
+              } catch {
+                continue;
+              }
+              for (const el of els) {
+                if (!isVisible(el)) continue;
+                const rect = el.getBoundingClientRect();
+                if (rect.width > 240 || rect.height > 75 || rect.width < 10 || rect.height < 10) continue;
+                const tgt = String(el.getAttribute('target') || '').toLowerCase();
+                if (tgt === '_blank' || tgt === '_new') continue;
+                const rawOnclick = String(el.getAttribute('onclick') || '');
+                const rawHref = String(el.getAttribute('href') || '');
+                if (/window\.open|openwindow|showmodaldialog/i.test(`${rawOnclick} ${rawHref}`)) continue;
+
+                const visibleLabel = cleanText(
+                  el.value ||
+                    el.innerText ||
+                    el.textContent ||
+                    el.getAttribute('title') ||
+                    el.getAttribute('alt') ||
+                    el.getAttribute('aria-label') ||
+                    ''
+                );
+                const sig = cleanText(
+                  `${visibleLabel} ${el.id || ''} ${el.name || ''} ${rawOnclick}`
+                );
+                if (!sig || sig.length > 180) continue;
+                if (UNSAFE_KEEP_ALIVE_RE.test(sig)) continue;
+                if (!SAFE_KEEP_ALIVE_RE.test(sig)) continue;
+
+                let score = 0;
+                if (/_REFRESH$/i.test(el.id || '')) score += 130;
+                else if (/\brefresh\b/i.test(visibleLabel)) score += 110;
+                else if (/\breload\b/i.test(visibleLabel)) score += 95;
+                else if (/\bretrieve\b/i.test(visibleLabel)) score += 85;
+                else if (/\b(search|query)\b/i.test(visibleLabel)) score += 70;
+                else score += 50;
+                const tag = (el.tagName || '').toLowerCase();
+                if (tag === 'button' || tag === 'input' || el.getAttribute('role') === 'button') score += 20;
+                if (score > bestScore) {
+                  bestScore = score;
+                  bestBtn = el;
+                }
               }
             }
-          }
 
-          if (bestBtn) {
-            triggerElementClick(bestBtn);
-            return { ok: true, method: 'refresh_btn' };
-          }
-
-          // No safe Refresh/Search button on this view: send a harmless passive mousemove
-          // so any client-side idle timer sees activity without popping up certificate dialogs.
-          try {
-            const target = document.body || document.documentElement;
-            if (target) {
-              target.dispatchEvent(
-                new MouseEvent('mousemove', { bubbles: true, cancelable: true, view: window })
-              );
+            if (bestBtn) {
+              dispatchPassiveActivity();
+              triggerElementClick(bestBtn);
+              return { ok: true, method: 'refresh_btn', serverHit: true };
             }
-          } catch {
-            // ignore
           }
-          return { ok: true, method: 'passive_activity' };
+
+          // 2. Fallback: real lightweight same-origin page-world GET XHR (keeps server-side JSESSIONID alive
+          // even when no Refresh button is visible or while an Upload & Submit dialog is open)
+          dispatchPassiveActivity();
+          const xhrOk = await sendPageSameOriginKeepAlive();
+          if (xhrOk) {
+            return { ok: true, method: 'same_origin_xhr', serverHit: true };
+          }
+
+          return { ok: true, method: 'passive_activity', serverHit: false };
         } catch {
           return { ok: false, skipped: true };
         }

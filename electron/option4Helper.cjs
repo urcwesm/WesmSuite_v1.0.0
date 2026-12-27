@@ -584,42 +584,75 @@ if ([string]::IsNullOrWhiteSpace($tplPath) -or -not (Test-Path $tplPath)) {
 $xl = $null
 $wb = $null
 $job = $null
+$doneFlag = Join-Path $stageDir "_macro_done.flag"
 try {
+    function Invoke-ComRetry {
+        param([scriptblock]$Action, [int]$Attempts = 12, [int]$DelayMs = 350)
+        for ($i = 1; $i -le $Attempts; $i++) {
+            try {
+                return & $Action
+            } catch {
+                $hr = 0
+                try { $hr = $_.Exception.HResult } catch {}
+                if ($_.Exception.InnerException) {
+                    try { $hr = $_.Exception.InnerException.HResult } catch {}
+                }
+                $isBusy = ($hr -eq -2147418111) -or ($hr -eq -2147417846) -or ($_.Exception.Message -match 'Call was rejected by callee|server.*busy|retry later')
+                if ($isBusy -and $i -lt $Attempts) {
+                    Start-Sleep -Milliseconds $DelayMs
+                    continue
+                }
+                throw
+            }
+        }
+    }
+
     $xl = New-Object -ComObject Excel.Application
     $xl.Visible = $false
     $xl.DisplayAlerts = $false
     $xl.Interactive = $false
     $xl.DisplayStatusBar = $false
 
-    $job = Start-Job {
+    $job = Start-Job -ArgumentList $doneFlag {
+        param($flagPath)
         Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-        Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class W { [DllImport("user32.dll")] public static extern IntPtr FindWindow(string c, string t); [DllImport("user32.dll")] public static extern IntPtr PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l); }'
-        for ($i = 0; $i -lt 120; $i++) {
+        Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class W { [DllImport("user32.dll")] public static extern IntPtr FindWindow(string c, string t); [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr d, int id); [DllImport("user32.dll")] public static extern IntPtr PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l); }'
+        $messages = New-Object System.Collections.Generic.List[string]
+        for ($i = 0; $i -lt 400; $i++) {
+            if (Test-Path $flagPath) { break }
             $h = [W]::FindWindow("#32770", "Microsoft Excel")
             if ($h -ne [IntPtr]::Zero) {
                 try {
                     $el = [System.Windows.Automation.AutomationElement]::FromHandle($h)
                     $txts = $el.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition) |
                         ForEach-Object { $_.Current.Name } |
-                        Where-Object { $_ -and $_ -ne "OK" }
-                    if ($txts) { $txts -join " " }
+                        Where-Object { $_ -and $_ -ne "OK" -and $_ -ne "Cancel" }
+                    if ($txts) { [void]$messages.Add(($txts -join " ")) }
                 } catch {}
-                [W]::PostMessage($h, 0x0111, [IntPtr]2, [IntPtr]::Zero) | Out-Null
-                break
+                $okBtn = [W]::GetDlgItem($h, 1)
+                if ($okBtn -ne [IntPtr]::Zero) {
+                    [W]::PostMessage($h, 0x0111, [IntPtr]1, $okBtn) | Out-Null
+                } else {
+                    [W]::PostMessage($h, 0x0111, [IntPtr]2, [IntPtr]::Zero) | Out-Null
+                }
+                Start-Sleep -Milliseconds 300
+                continue
             }
             Start-Sleep -Milliseconds 150
         }
+        if ($messages.Count -gt 0) { $messages -join " | " }
     }
 
-    $xl.DefaultFilePath = $stageDir
+    Invoke-ComRetry { $xl.DefaultFilePath = $stageDir } | Out-Null
     [System.IO.Directory]::SetCurrentDirectory($stageDir)
-    $wb = $xl.Workbooks.Open($tplPath)
-    $wb.Sheets.Item("Sheet1").Range("C4").Value2 = [double]$targetDate.Date.ToOADate()
+    $wb = Invoke-ComRetry { $xl.Workbooks.Open($tplPath) }
+    Invoke-ComRetry { $wb.Sheets.Item("Sheet1").Range("C4").Value2 = [double]$targetDate.Date.ToOADate() } | Out-Null
 
-    $nom = $wb.Sheets.Item("Nom Forecast")
+    $nom = Invoke-ComRetry { $wb.Sheets.Item("Nom Forecast") }
     for ($r = 0; $r -lt 24; $r++) {
         for ($m = 0; $m -lt 12; $m++) {
-            $nom.Cells.Item(12 + $r, 2 + $m).Value2 = [double]$slots[($r * 12) + $m]
+            $val = [double]$slots[($r * 12) + $m]
+            Invoke-ComRetry { $nom.Cells.Item(12 + $r, 2 + $m).Value2 = $val } | Out-Null
         }
     }
 
@@ -656,7 +689,8 @@ try {
         throw "Could not find the Export XML button macro on Nom Forecast."
     }
 
-    $xl.Run($macro)
+    Invoke-ComRetry { $xl.Run($macro) } | Out-Null
+    try { [IO.File]::WriteAllText($doneFlag, "done") } catch {}
     $cap = Receive-Job $job -Wait -AutoRemoveJob -ErrorAction SilentlyContinue
     $msg = ($cap | Select-Object -First 1)
     if ($wb) { $wb.Close($false); $wb = $null }
@@ -680,6 +714,7 @@ try {
         message = $_.Exception.Message
     } | ConvertTo-Json -Compress
 } finally {
+    try { [IO.File]::WriteAllText($doneFlag, "done") } catch {}
     if ($job) {
         try { Stop-Job $job -ErrorAction SilentlyContinue; Remove-Job $job -Force -ErrorAction SilentlyContinue } catch {}
     }

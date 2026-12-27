@@ -349,9 +349,12 @@ async function createApp(options: StartServerOptions = {}) {
     res.status(204).end();
   });
 
+  const MPI_CONNECTED_TIMEOUT_MS = 8000;
+
   app.post('/api/mpi-bridge/heartbeat', (req: Request, res: Response) => {
     applyBridgeCors(req, res);
-    mpiBridgeState.lastHeartbeatAt = Date.now();
+    const now = Date.now();
+    mpiBridgeState.lastHeartbeatAt = now;
     mpiBridgeState.mpiTabOpen = Boolean(req.body?.mpiTabOpen);
     mpiBridgeState.tabTitle =
       typeof req.body?.tabTitle === 'string' ? req.body.tabTitle.slice(0, 300) : '';
@@ -359,30 +362,38 @@ async function createApp(options: StartServerOptions = {}) {
       typeof req.body?.tabUrl === 'string' ? req.body.tabUrl.slice(0, 500) : '';
     mpiBridgeState.extensionVersion =
       typeof req.body?.version === 'string' ? req.body.version.slice(0, 32) : '';
+    const extBusyUpload = Boolean(req.body?.busyUpload);
+    const extActiveJobId =
+      typeof req.body?.activeJobId === 'string' ? req.body.activeJobId.trim() : '';
 
     let jobToSend = null;
     if (mpiBridgeState.pendingJob) {
-      const age = Date.now() - mpiBridgeState.pendingJob.createdAt;
-      if (age > 30000) {
+      const age = now - mpiBridgeState.pendingJob.createdAt;
+      if (age > 45000) {
         mpiBridgeState.pendingJob = null;
-      } else if (!mpiBridgeState.pendingJob.dispatchedAt) {
-        mpiBridgeState.pendingJob.dispatchedAt = Date.now();
-        jobToSend = {
-          jobId: mpiBridgeState.pendingJob.jobId,
-          fileName: mpiBridgeState.pendingJob.fileName,
-          xmlText: mpiBridgeState.pendingJob.xmlText,
-          targetDate: mpiBridgeState.pendingJob.targetDate,
-        };
+      } else if (!extBusyUpload && extActiveJobId !== mpiBridgeState.pendingJob.jobId) {
+        const lastDispatch = mpiBridgeState.pendingJob.dispatchedAt || 0;
+        // Dispatch immediately on first pick-up, or re-dispatch after 4.5s if extension never started it
+        if (!lastDispatch || now - lastDispatch > 4500) {
+          mpiBridgeState.pendingJob.dispatchedAt = now;
+          jobToSend = {
+            jobId: mpiBridgeState.pendingJob.jobId,
+            fileName: mpiBridgeState.pendingJob.fileName,
+            xmlText: mpiBridgeState.pendingJob.xmlText,
+            targetDate: mpiBridgeState.pendingJob.targetDate,
+          };
+        }
       }
     }
 
     let scrapeJobToSend = null;
-    if (mpiBridgeState.pendingScrapeJob) {
-      const age = Date.now() - mpiBridgeState.pendingScrapeJob.createdAt;
+    // Never dispatch background scrape/keepalive jobs while an XML upload is queued or actively running
+    if (mpiBridgeState.pendingScrapeJob && !mpiBridgeState.pendingJob && !extBusyUpload) {
+      const age = now - mpiBridgeState.pendingScrapeJob.createdAt;
       if (age > 25000) {
         mpiBridgeState.pendingScrapeJob = null;
       } else if (!mpiBridgeState.pendingScrapeJob.dispatchedAt) {
-        mpiBridgeState.pendingScrapeJob.dispatchedAt = Date.now();
+        mpiBridgeState.pendingScrapeJob.dispatchedAt = now;
         scrapeJobToSend = {
           jobId: mpiBridgeState.pendingScrapeJob.jobId,
           mode: mpiBridgeState.pendingScrapeJob.mode,
@@ -403,7 +414,7 @@ async function createApp(options: StartServerOptions = {}) {
 
   app.get('/api/mpi-bridge/status', (req: Request, res: Response) => {
     applyBridgeCors(req, res);
-    const connected = Date.now() - mpiBridgeState.lastHeartbeatAt < 4500;
+    const connected = Date.now() - mpiBridgeState.lastHeartbeatAt < MPI_CONNECTED_TIMEOUT_MS;
     res.json({
       ok: true,
       connected,
@@ -416,7 +427,7 @@ async function createApp(options: StartServerOptions = {}) {
 
   app.post('/api/mpi-bridge/enqueue', (req: Request, res: Response) => {
     applyBridgeCors(req, res);
-    const connected = Date.now() - mpiBridgeState.lastHeartbeatAt < 4500;
+    const connected = Date.now() - mpiBridgeState.lastHeartbeatAt < MPI_CONNECTED_TIMEOUT_MS;
     if (!connected) {
       res.status(409).json({
         ok: false,
@@ -512,7 +523,7 @@ async function createApp(options: StartServerOptions = {}) {
 
   app.post('/api/mpi-bridge/scrape-enqueue', (req: Request, res: Response) => {
     applyBridgeCors(req, res);
-    const connected = Date.now() - mpiBridgeState.lastHeartbeatAt < 4500;
+    const connected = Date.now() - mpiBridgeState.lastHeartbeatAt < MPI_CONNECTED_TIMEOUT_MS;
     if (!connected) {
       res.status(409).json({
         ok: false,

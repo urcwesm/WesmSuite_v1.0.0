@@ -1,6 +1,6 @@
 import { AppSettings, ThemeDefinition } from '../types/wesm';
 
-export const APP_DEFAULT_VERSION = '1.0.6';
+export const APP_DEFAULT_VERSION = '1.0.7';
 
 export const THEME_BANK: Record<string, ThemeDefinition> = {
   'Cyber Studio (Dark)': {
@@ -219,13 +219,23 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 
 export const RELEASE_HISTORY = [
   {
+    version: 'v1.0.7',
+    date: 'December 26, 2026',
+    title: 'Option 4 Upload & Attach Reliability, Auto-Updating Dates & Upgraded Keep-Alive',
+    notes: [
+      'Upgraded MPI Keep-Alive (Bridge v1.9.19): Shortened Keep-Alive interval to 90 seconds, checked all open MPI tabs instead of stopping on passive activity, matched icon-only Refresh/Reload/Retrieve/Search toolbar controls, and added a silent page-world same-origin XHR GET fallback (with cooldown protection) to prevent session timeouts without triggering certificate popups.',
+      'Option 4 Upload & XML Attach Reliability (Bridge v1.9.17–v1.9.18): Added Excel COM busy-error retries and popup watcher hardening, prevented heartbeat/scrape collisions during uploads, added dialog-aware file input scoring, Firefox Xray compartment attachment fallbacks, candidate input retries, and clearer attach error reporting.',
+      'Auto-Updating Date Pickers & Cleaner Layout: Option 4 Daily Nomination and Day Ahead Nomination date pickers now initialize to today/tomorrow on startup and automatically roll forward when the calendar day changes while the app stays open, and the unused Time Slider bar was removed.',
+    ],
+  },
+  {
     version: 'v1.0.6',
     date: 'December 25, 2026',
     title: 'Option 4 Resize Clamping, Movable Compliance Window, Keep-Alive & MPI Screenshot',
     notes: [
       'Option 4 Expand-Mode Drag Resize: Added drag-resize handles in Expand mode only to adjust the Cell grid width and the Schedule Blocks, Real-Time Clock, and RTD Dispatch Timer panels. Text and controls stretch/compress proportionally, resizing the bottom handle updates only the last visible panel, enlarging top panels stays clamped inside the Cell grid height, custom sizes persist across sessions, and double-clicking any handle resets it.',
       'Detached Compliance Intervals Pop-Out Window: Converted Compliance Intervals inside Compliance Graph into a button that opens a standalone movable window (draggable anywhere across the desktop and outside the main app on multi-monitor setups) with Flag | Counter columns separated by vertical lines under both Compliance Counter and Probation.',
-      'MPI Bid/Offer Screenshot & Dual-Monitor Support (Bridge v1.9.16): Added a Screenshot button in Daily Nomination (saving HH.MM.png to SCREENSHOT\\CHANGE NOMINATION\\MMDDYYYY) and Day Ahead Nomination (saving DAYAHEAD NOMINATION.png to SCREENSHOT\\DAYAHEAD NOMINATION\\MMDDYYYY), auto-renaming duplicate files. Firefox Bridge v1.9.16 automatically focuses the MPI window, opens Bid/Offer, selects your Forecast Date inside the Date Panel, clicks the Nomination tab directly below the Date Panel, and captures whichever monitor displays Firefox.',
+      'MPI Bid/Offer Screenshot & Dual-Monitor Support (Bridge v1.9.16): Added a Screenshot button in Daily Nomination (saving HH.MM.png to SCREENSHOT\\CHANGE NOMINATION\\MMDDYYYY) and Day Ahead Nomination (saving DAYAHEAD NOMINATION.png to SCREENSHOT\\DAYAHEAD NOMINATION\\MMDDYYYY), auto-renaming duplicate files. Firefox Bridge automatically focuses the MPI window, opens Bid/Offer, selects your Forecast Date inside the Date Panel, clicks the Nomination tab directly below the Date Panel, and captures whichever monitor displays Firefox.',
       'Option 4 Panel View & Silent Keep-Alive: Grouped Schedule Blocks, Real-Time Clock, and RTD Dispatch Timer switches under Menu → Panel View, added a silent session-scoped MPI Keep-Alive switch (always OFF at startup), and displayed Output Folder as inline read-only text on the Main Dashboard.',
     ],
   },

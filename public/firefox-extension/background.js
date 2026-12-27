@@ -1,7 +1,7 @@
 /* global browser */
 'use strict';
 
-const EXTENSION_VERSION = '1.9.16';
+const EXTENSION_VERSION = '1.9.19';
 const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:47821';
 const MPI_TITLE_RE = /-\s*MPI\s*-/i;
 const MPI_URL_RE = /iemop\.ph/i;
@@ -12,6 +12,7 @@ let pollTimer = null;
 let isPolling = false;
 let pollStartedAt = 0;
 let isProcessingJob = false;
+let activeJobId = '';
 let jobStartedAt = 0;
 let isScrapingData = false;
 let scrapeStartedAt = 0;
@@ -107,10 +108,16 @@ async function postJson(url, payload) {
 }
 
 async function reportJobResult(result) {
-  try {
-    await postJson(`${state.bridgeUrl}/api/mpi-bridge/result`, result);
-  } catch {
-    // ignore transient report error
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const ok = await postJson(`${state.bridgeUrl}/api/mpi-bridge/result`, result);
+      if (ok && ok.ok) break;
+    } catch {
+      // retry transient report error
+    }
+    if (attempt < 3) {
+      await new Promise((r) => setTimeout(r, 400 * attempt));
+    }
   }
   state.lastMessage = result.message || (result.ok ? 'Attached successfully.' : 'Attach failed.');
   if (result.fileName) state.lastFileName = result.fileName;
@@ -137,18 +144,18 @@ async function ensureContentScriptInjected(tabId) {
   }
 }
 
-async function sendToTab(tabId, message) {
+async function sendToTab(tabId, message, timeoutMs = 22000) {
   const trySend = async () => {
     try {
       const topRes = await withTimeout(
         browser.tabs.sendMessage(tabId, message, { frameId: 0 }),
-        22000,
+        timeoutMs,
         null
       );
       if (topRes && (topRes.ok || topRes.handledByFrame)) return topRes;
     } catch {}
     try {
-      return await withTimeout(browser.tabs.sendMessage(tabId, message), 22000, null);
+      return await withTimeout(browser.tabs.sendMessage(tabId, message), timeoutMs, null);
     } catch {
       return null;
     }
@@ -168,6 +175,7 @@ async function sendToTab(tabId, message) {
 
 async function tryAttachInPopupsAndFrames(job, mpiTabId, existingTabIds, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
+  let lastAttachError = null;
   while (Date.now() < deadline) {
     const tabs = await browser.tabs.query({});
     const candidates = tabs.filter(
@@ -194,24 +202,33 @@ async function tryAttachInPopupsAndFrames(job, mpiTabId, existingTabIds, timeout
           );
         }
         if (res && res.ok) return res;
+        if (res && res.code === 'ATTACH_FAILED') lastAttachError = res;
       } catch {
         // tab may have no content script yet
       }
     }
     await new Promise((r) => setTimeout(r, 320));
   }
-  return null;
+  return lastAttachError;
 }
 
 async function processPendingJob(job, mpiTab) {
   if (!job || !job.jobId) return;
   if (isProcessingJob) {
-    if (Date.now() - jobStartedAt < 28000) return;
+    if (Date.now() - jobStartedAt < 35000) return;
     isProcessingJob = false;
+    activeJobId = '';
   }
   isProcessingJob = true;
+  activeJobId = job.jobId;
   jobStartedAt = Date.now();
   try {
+    // Briefly wait if a Compliance scrape or Keep-Alive ping is finishing so we never collide on the same tab
+    const scrapeWaitUntil = Date.now() + 4000;
+    while (isScrapingData && Date.now() < scrapeWaitUntil) {
+      await new Promise((r) => setTimeout(r, 150));
+    }
+
     if (!mpiTab || typeof mpiTab.id !== 'number') {
       await reportJobResult({
         jobId: job.jobId,
@@ -248,27 +265,30 @@ async function processPendingJob(job, mpiTab) {
     // If 2+ MPI tabs are open (e.g., 1 Compliance, 1 Bid/Offer), prefer the tab already on Bid/Offer,
     // then any tab that actually has the Bid/Offer menu tab. With 1 MPI tab, switch it to Bid/Offer automatically.
     let targetTab = mpiTab;
+    let orderedTabs = [mpiTab];
     try {
       const allMpiTabs = await findAllMpiTabs();
       if (allMpiTabs.length > 1) {
-        let fallbackWithBidTab = null;
+        const preferred = [];
+        const secondary = [];
+        const others = [];
         for (const candidate of allMpiTabs) {
           if (typeof candidate.id !== 'number') continue;
-          const st = await sendToTab(candidate.id, { type: 'URC_CHECK_BID_OFFER_STATE' });
+          const st = await sendToTab(candidate.id, { type: 'URC_CHECK_BID_OFFER_STATE' }, 2500);
           if (st && st.ok && (st.onBidOffer || st.hasUploadBtn)) {
-            targetTab = candidate;
-            fallbackWithBidTab = candidate;
-            break;
-          }
-          if (st && st.ok && st.hasBidTab && !fallbackWithBidTab) {
-            fallbackWithBidTab = candidate;
+            preferred.push(candidate);
+          } else if (st && st.ok && st.hasBidTab) {
+            secondary.push(candidate);
+          } else {
+            others.push(candidate);
           }
         }
-        if (fallbackWithBidTab) targetTab = fallbackWithBidTab;
+        orderedTabs = [...preferred, ...secondary, ...others];
+        if (orderedTabs.length > 0) targetTab = orderedTabs[0];
       }
     } catch {}
 
-    let res = await sendToTab(targetTab.id, { type: 'URC_ATTACH_MPI_XML', job });
+    let res = await sendToTab(targetTab.id, { type: 'URC_ATTACH_MPI_XML', job }, 22000);
 
     // If clicking Bid/Offer triggered a full page reload inside the MPI tab, wait for reload and retry once
     if (!res) {
@@ -284,7 +304,20 @@ async function processPendingJob(job, mpiTab) {
       }
       await ensureContentScriptInjected(targetTab.id);
       await new Promise((r) => setTimeout(r, 250));
-      res = await sendToTab(targetTab.id, { type: 'URC_ATTACH_MPI_XML', job });
+      res = await sendToTab(targetTab.id, { type: 'URC_ATTACH_MPI_XML', job }, 22000);
+    }
+
+    // If multiple MPI tabs are open and the first tab didn't expose Upload Bid (e.g. a secondary view), try the next tab
+    if (orderedTabs.length > 1 && (!res || (!res.ok && !res.clickedUploadIcon && res.code === 'INPUT_NOT_FOUND'))) {
+      for (const altTab of orderedTabs.slice(1)) {
+        if (!altTab || typeof altTab.id !== 'number') continue;
+        const altRes = await sendToTab(altTab.id, { type: 'URC_ATTACH_MPI_XML', job }, 16000);
+        if (altRes && (altRes.ok || altRes.clickedUploadIcon)) {
+          targetTab = altTab;
+          res = altRes;
+          break;
+        }
+      }
     }
 
     if (res && res.ok) {
@@ -303,7 +336,7 @@ async function processPendingJob(job, mpiTab) {
 
     // If clicking the Upload Bid icon opened a separate popup window OR dynamically loaded an iframe/modal
     if (res && res.clickedUploadIcon) {
-      const popupAttach = await tryAttachInPopupsAndFrames(job, targetTab.id, existingTabIds, 6500);
+      const popupAttach = await tryAttachInPopupsAndFrames(job, targetTab.id, existingTabIds, 10000);
       if (popupAttach && popupAttach.ok) {
         try {
           await browser.tabs.update(targetTab.id, { active: true });
@@ -312,6 +345,16 @@ async function processPendingJob(job, mpiTab) {
           jobId: job.jobId,
           ok: true,
           code: 'ATTACHED',
+          fileName: job.fileName,
+          message: popupAttach.message,
+        });
+        return;
+      }
+      if (popupAttach && popupAttach.code === 'ATTACH_FAILED') {
+        await reportJobResult({
+          jobId: job.jobId,
+          ok: false,
+          code: 'ATTACH_FAILED',
           fileName: job.fileName,
           message: popupAttach.message,
         });
@@ -353,6 +396,7 @@ async function processPendingJob(job, mpiTab) {
     });
   } finally {
     isProcessingJob = false;
+    activeJobId = '';
   }
 }
 
@@ -803,12 +847,13 @@ async function processScrapeJob(scrapeJob) {
       let pingRes = null;
       for (const tab of mpiTabs) {
         if (typeof tab.id !== 'number') continue;
-        const res = await sendToTab(tab.id, { type: 'URC_KEEP_ALIVE_PING' });
+        const res = await sendToTab(tab.id, { type: 'URC_KEEP_ALIVE_PING' }, 8000);
         if (res && res.ok) {
-          pingRes = res;
-          // Stop after one tab actually refreshed so we never send overlapping server requests
-          if (res.method === 'refresh_btn') break;
-          if (res.method === 'passive_activity') break;
+          if (!pingRes || res.serverHit || res.method === 'refresh_btn' || res.method === 'same_origin_xhr') {
+            pingRes = res;
+          }
+          // Stop only once a tab actually hit the server (refresh_btn or same_origin_xhr)
+          if (res.serverHit || res.method === 'refresh_btn' || res.method === 'same_origin_xhr') break;
         }
       }
       await reportScrapeResult({
@@ -1114,6 +1159,8 @@ async function pollBridgeOnce() {
       mpiTabOpen: state.mpiTabOpen,
       tabTitle: state.mpiTabTitle,
       tabUrl: mpiTab && mpiTab.url ? mpiTab.url : '',
+      busyUpload: isProcessingJob,
+      activeJobId,
     });
 
     if (data && data.ok) {
@@ -1122,7 +1169,8 @@ async function pollBridgeOnce() {
         // Run job asynchronously so the 1.2s heartbeat never stalls while waiting on MPI tabs/dialogs
         void processPendingJob(data.pendingJob, mpiTab);
       }
-      if (data.pendingScrapeJob && !isScrapingData) {
+      // Never start background scrape/keepalive while an XML upload is running
+      if (data.pendingScrapeJob && !isScrapingData && !isProcessingJob && !data.pendingJob) {
         void processScrapeJob(data.pendingScrapeJob);
       }
     } else {
@@ -1251,7 +1299,7 @@ browser.runtime.onMessage.addListener((msg) => {
             ok: false,
             title: tab.title,
             url: tab.url || '',
-            error: 'Refresh this tab once to load v1.9.16.',
+            error: 'Refresh this tab once to load v1.9.19.',
           });
         }
       }

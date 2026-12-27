@@ -40,11 +40,9 @@ import {
   getTodayIso,
   getTomorrowIso,
   parseLocalIsoDate,
+  toIsoDate,
 } from '../utils/dateHelpers';
-import {
-  compressNominationGrid,
-  intervalIndexToLabel,
-} from '../utils/wesmGenerators';
+import { compressNominationGrid } from '../utils/wesmGenerators';
 import { exportFilesToOutputFolder } from '../utils/outputDirectory';
 import { getOptionLayoutStyle } from '../utils/optionLayoutStyle';
 import { getLayoutProfile } from './DashboardLayouts';
@@ -213,10 +211,10 @@ const COMPLIANCE_RANGE_STORAGE_KEY = 'urc_wesm_opt4_compliance_range_v1';
 const COMPLIANCE_AUTOREFRESH_STORAGE_KEY = 'urc_wesm_opt4_compliance_autorefresh_v1';
 const COMPLIANCE_FILTER_MODE_STORAGE_KEY = 'urc_wesm_opt4_compliance_filter_mode_v1';
 const PANEL_SIZES_STORAGE_KEY = 'urc_wesm_opt4_panel_sizes_v1';
-const MPI_KEEP_ALIVE_INTERVAL_MS = 3 * 60 * 1000;
+const MPI_KEEP_ALIVE_INTERVAL_MS = 90 * 1000;
 const MPI_KEEP_ALIVE_MIN_EXT_VERSION: [number, number, number] = [1, 9, 14];
-const LATEST_FIREFOX_EXT_VERSION: [number, number, number] = [1, 9, 16];
-const LATEST_FIREFOX_EXT_VERSION_STR = '1.9.16';
+const LATEST_FIREFOX_EXT_VERSION: [number, number, number] = [1, 9, 19];
+const LATEST_FIREFOX_EXT_VERSION_STR = '1.9.19';
 // Always defaults to OFF on every fresh app startup (not persisted in localStorage)
 let sessionMpiKeepAliveEnabled = false;
 function isExtVersionAtLeast(ver: string, minParts: [number, number, number]): boolean {
@@ -550,7 +548,8 @@ function loadDailyState(): { date: string; grid: number[][] } {
           : Array.from({ length: 12 }, () => MAX_MW)
       );
       return {
-        date: parsed.date || fallback.date,
+        // Always start Daily Nomination on today's date while preserving the saved grid
+        date: fallback.date,
         grid: sanitized,
       };
     }
@@ -579,7 +578,8 @@ function loadDapState(): { date: string; grid: number[][] } {
           : Array.from({ length: 12 }, () => MAX_MW)
       );
       return {
-        date: parsed.date || fallback.date,
+        // Always start Day Ahead Nomination on tomorrow's date while preserving the saved grid
+        date: fallback.date,
         grid: sanitized,
       };
     }
@@ -798,6 +798,9 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
   const lastSeenActiveIdxRef = useRef<number | null>(null);
   const alertedRtdKeysRef = useRef<Set<string>>(new Set());
   const complianceLoadingRef = useRef<boolean>(false);
+  const uploadingRef = useRef<boolean>(false);
+  const lastCalendarDayRef = useRef<string>(getTodayIso());
+  const lastKeepAliveSentAtRef = useRef<number>(0);
   const rtdSoundEnabledRef = useRef<boolean>(rtdSoundEnabled);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const lastAudioElRef = useRef<HTMLAudioElement | null>(null);
@@ -983,7 +986,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
       LATEST_FIREFOX_EXT_VERSION
     );
 
-    // Only skip reinstalling when already connected on the latest version (v1.9.16+)
+    // Only skip reinstalling when already connected on the latest version (v1.9.19+)
     if (bridgeStatus.connected && isUpToDate) {
       setExtSetupProgress({ percent: 30, label: 'Checking Firefox connection...', state: 'running' });
       try {
@@ -1212,9 +1215,11 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
       if (!bridgeStatus.connected || !bridgeStatus.mpiTabOpen) return;
       // Never send keepalive jobs to older extensions (< 1.9.14), which call fetch() and trigger cert popups
       if (!isExtVersionAtLeast(bridgeStatus.extensionVersion || '', MPI_KEEP_ALIVE_MIN_EXT_VERSION)) return;
-      if (busyState || complianceLoadingRef.current) return;
+      if (busyState || uploadingRef.current || complianceLoadingRef.current) return;
       if (showComplianceGraph && complianceAutoRefresh) return;
+      if (Date.now() - lastKeepAliveSentAtRef.current < 30000) return;
       inFlight = true;
+      lastKeepAliveSentAtRef.current = Date.now();
       try {
         await fetch('/api/mpi-bridge/scrape-enqueue', {
           method: 'POST',
@@ -1367,11 +1372,41 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
 
   // Real-time 24-hour clock ticker (updates every second)
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      setLiveNow(new Date());
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, []);
+    const syncCalendarDate = (now: Date) => {
+      const todayIso = toIsoDate(now);
+      if (lastCalendarDayRef.current !== todayIso) {
+        lastCalendarDayRef.current = todayIso;
+        const tomorrowDt = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+        const tomorrowIso = toIsoDate(tomorrowDt);
+        setDailyDate(todayIso);
+        setDapDate(tomorrowIso);
+        onLog(
+          `Forecast dates auto-updated for the new day (Daily: ${todayIso}, Day Ahead: ${tomorrowIso}).`,
+          'info'
+        );
+      }
+    };
+
+    const tick = () => {
+      const now = new Date();
+      setLiveNow(now);
+      syncCalendarDate(now);
+    };
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'hidden') return;
+      tick();
+    };
+
+    const timer = window.setInterval(tick, 1000);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
+  }, [onLog]);
 
   const liveHour = liveNow.getHours();
   const liveMinute = liveNow.getMinutes();
@@ -1567,15 +1602,6 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
       setTimeout(() => setPasteFeedback(''), 2500);
     }
     setTypingBuffer('');
-  };
-
-  const currentTimeIdx = selEnd.h * 12 + selEnd.m;
-
-  const handleTimeSliderChange = (rawIdxStr: string) => {
-    const targetIdx = Math.max(0, Math.min(287, parseInt(rawIdxStr, 10) || 0));
-    const nextH = Math.floor(targetIdx / 12);
-    const nextM = targetIdx % 12;
-    setSelEnd({ h: nextH, m: nextM });
   };
 
   const handleCellMouseDown = (h: number, m: number, e: React.MouseEvent) => {
@@ -2437,11 +2463,13 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
     const timer = window.setInterval(() => {
       setComplianceCountdownSec((prev) => {
         if (prev <= 1) {
-          void handleFetchCompliance({
-            loadIfNeeded: true,
-            refreshCompliance: true,
-            silent: true,
-          });
+          if (!uploadingRef.current) {
+            void handleFetchCompliance({
+              loadIfNeeded: true,
+              refreshCompliance: true,
+              silent: true,
+            });
+          }
           return 60;
         }
         return prev - 1;
@@ -2452,73 +2480,75 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
   }, [showComplianceGraph, complianceAutoRefresh]);
 
   const handleUploadFile = async () => {
-    // 1. Check live Firefox Companion Extension status
-    let latestBridge = bridgeStatus;
+    if (uploadingRef.current) return;
+    uploadingRef.current = true;
     try {
-      const statusRes = await fetch('/api/mpi-bridge/status', { cache: 'no-store' });
-      if (statusRes.ok) {
-        const statusData = await statusRes.json();
-        if (statusData?.ok) {
-          latestBridge = {
-            connected: Boolean(statusData.connected),
-            mpiTabOpen: Boolean(statusData.mpiTabOpen),
-            tabTitle: typeof statusData.tabTitle === 'string' ? statusData.tabTitle : '',
-            extensionVersion:
-              typeof statusData.extensionVersion === 'string' ? statusData.extensionVersion : '',
-            bridgePort: Number(statusData.bridgePort) || 47821,
-          };
-          setBridgeStatus(latestBridge);
+      // 1. Check live Firefox Companion Extension status
+      let latestBridge = bridgeStatus;
+      try {
+        const statusRes = await fetch('/api/mpi-bridge/status', { cache: 'no-store' });
+        if (statusRes.ok) {
+          const statusData = await statusRes.json();
+          if (statusData?.ok) {
+            latestBridge = {
+              connected: Boolean(statusData.connected),
+              mpiTabOpen: Boolean(statusData.mpiTabOpen),
+              tabTitle: typeof statusData.tabTitle === 'string' ? statusData.tabTitle : '',
+              extensionVersion:
+                typeof statusData.extensionVersion === 'string' ? statusData.extensionVersion : '',
+              bridgePort: Number(statusData.bridgePort) || 47821,
+            };
+            setBridgeStatus(latestBridge);
+          }
         }
+      } catch {
+        // keep last known status
       }
-    } catch {
-      // keep last known status
-    }
 
-    if (!latestBridge.connected) {
-      setShowFirefoxSetup(true);
-      onLog('Firefox MPI Bridge extension is not connected yet — opened Firefox Setup.', 'warn');
-      return;
-    }
+      if (!latestBridge.connected) {
+        setShowFirefoxSetup(true);
+        onLog('Firefox MPI Bridge extension is not connected yet — opened Firefox Setup.', 'warn');
+        return;
+      }
 
-    if (!latestBridge.mpiTabOpen) {
-      setNoticeDialog({
-        title: 'MPI Window Not Found',
-        message:
-          'No open Firefox window with - MPI - in the title was found. Please open it in Firefox first.',
-        variant: 'error',
+      if (!latestBridge.mpiTabOpen) {
+        setNoticeDialog({
+          title: 'MPI Window Not Found',
+          message:
+            'No open Firefox window with - MPI - in the title was found. Please open it in Firefox first.',
+          variant: 'error',
+        });
+        onLog('No open - MPI - window found in Firefox.', 'warn');
+        return;
+      }
+
+      if (!isDesktop || !window.desktopAPI?.opt4ExportXml) {
+        setNoticeDialog({
+          title: 'Windows Desktop App Required',
+          message:
+            'Firefox Bridge is connected and ready, but exporting the real NMMS XML runs your embedded Excel macro (Option4TemplateRaw) inside the Windows Desktop (.exe) app.',
+          variant: 'info',
+        });
+        return;
+      }
+
+      const exported = await runMacroExportAndSave();
+      if (!exported) return;
+
+      if (!exported.xmlText.trim()) {
+        setNoticeDialog({
+          title: 'Empty XML Export',
+          message: 'The Excel macro completed, but the exported XML file was empty.',
+          variant: 'error',
+        });
+        return;
+      }
+
+      setBusyState({
+        title: 'Attaching XML in Firefox',
+        stage: `Sending ${exported.fileName} to Bid/Offer in Firefox (safe to move or click your mouse)...`,
       });
-      onLog('No open - MPI - window found in Firefox.', 'warn');
-      return;
-    }
 
-    if (!isDesktop || !window.desktopAPI?.opt4ExportXml) {
-      setNoticeDialog({
-        title: 'Windows Desktop App Required',
-        message:
-          'Firefox Bridge is connected and ready, but exporting the real NMMS XML runs your embedded Excel macro (Option4TemplateRaw) inside the Windows Desktop (.exe) app.',
-        variant: 'info',
-      });
-      return;
-    }
-
-    const exported = await runMacroExportAndSave();
-    if (!exported) return;
-
-    if (!exported.xmlText.trim()) {
-      setNoticeDialog({
-        title: 'Empty XML Export',
-        message: 'The Excel macro completed, but the exported XML file was empty.',
-        variant: 'error',
-      });
-      return;
-    }
-
-    setBusyState({
-      title: 'Attaching XML in Firefox',
-      stage: `Sending ${exported.fileName} to Bid/Offer in Firefox (safe to move or click your mouse)...`,
-    });
-
-    try {
       const enqRes = await fetch('/api/mpi-bridge/enqueue', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2540,18 +2570,22 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
         return;
       }
 
-      const deadline = Date.now() + 26000;
+      const deadline = Date.now() + 40000;
       let finalResult: { ok: boolean; code?: string; message?: string } | null = null;
       while (Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 300));
-        const pollRes = await fetch(`/api/mpi-bridge/result/${encodeURIComponent(enqData.jobId)}`, {
-          cache: 'no-store',
-        });
-        if (!pollRes.ok) continue;
-        const pollData = await pollRes.json();
-        if (pollData?.ok && pollData.pending === false && pollData.result) {
-          finalResult = pollData.result;
-          break;
+        try {
+          const pollRes = await fetch(`/api/mpi-bridge/result/${encodeURIComponent(enqData.jobId)}`, {
+            cache: 'no-store',
+          });
+          if (!pollRes.ok) continue;
+          const pollData = await pollRes.json();
+          if (pollData?.ok && pollData.pending === false && pollData.result) {
+            finalResult = pollData.result;
+            break;
+          }
+        } catch {
+          // retry transient local bridge polling hiccup
         }
       }
 
@@ -2599,6 +2633,8 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
         variant: 'error',
       });
       onLog(`Firefox bridge error: ${msg}`, 'error');
+    } finally {
+      uploadingRef.current = false;
     }
   };
 
@@ -4159,7 +4195,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                         className="text-[10px] truncate"
                         style={{ color: mpiKeepAliveEnabled ? '#34D399' : 'var(--theme-sub)' }}
                       >
-                        {mpiKeepAliveEnabled ? 'ON · Silent every 3 min' : 'OFF'}
+                        {mpiKeepAliveEnabled ? 'ON · Silent every 90s' : 'OFF'}
                       </div>
                     </div>
                   </div>
@@ -4174,7 +4210,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                     title={
                       mpiKeepAliveEnabled
                         ? 'Turn OFF silent MPI Keep-Alive'
-                        : 'Turn ON silent MPI Keep-Alive (keeps open MPI tab active every 3 min)'
+                        : 'Turn ON silent MPI Keep-Alive (keeps open MPI tab active every 90s)'
                     }
                   >
                     <span
@@ -4521,30 +4557,6 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                   Option4TemplateRaw not found in Registry
                 </span>
               )}
-            </span>
-          </div>
-
-          <div
-            className={`flex items-center gap-3 ${optStyle.subPanelClass} px-3 py-1.5`}
-            style={{ backgroundColor: panelBg, borderColor }}
-          >
-            <span className="text-[11px] font-bold whitespace-nowrap" style={{ color: 'var(--theme-sub)' }}>
-              Time Slider
-            </span>
-            <input
-              type="range"
-              min={0}
-              max={287}
-              step={1}
-              value={currentTimeIdx}
-              onChange={(e) => handleTimeSliderChange(e.target.value)}
-              onMouseUp={() => gridContainerRef.current?.focus({ preventScroll: true })}
-              onTouchEnd={() => gridContainerRef.current?.focus({ preventScroll: true })}
-              className="h-2 flex-1 cursor-pointer"
-              style={{ accentColor: gridAccent }}
-            />
-            <span className="font-mono-tabular text-[11px] font-bold whitespace-nowrap" style={{ color: 'var(--theme-glow)' }}>
-              {intervalIndexToLabel(selectionBounds.minIdx)} → {intervalIndexToLabel(currentTimeIdx)} ({selectionBounds.count})
             </span>
           </div>
 

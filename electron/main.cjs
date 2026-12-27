@@ -96,7 +96,7 @@ const INSTANT_SPLASH_HTML =
       .box{text-align:center}
       .t{font-size:20px;font-weight:800;letter-spacing:-0.02em}
       .s{margin-top:6px;font-size:12px;color:#94a3b8}
-    </style></head><body><div class="box"><div class="t">URC-WESM Suite v1.0.6</div><div class="s">Opening workspace...</div></div></body></html>`
+    </style></head><body><div class="box"><div class="t">URC-WESM Suite v1.0.7</div><div class="s">Opening workspace...</div></div></body></html>`
   );
 
 function getWindowStatePayload() {
@@ -147,7 +147,7 @@ async function createDesktopWindow() {
     show: true,
     autoHideMenuBar: true,
     backgroundColor: '#090d16',
-    title: 'URC-WESM Suite v1.0.6',
+    title: 'URC-WESM Suite v1.0.7',
     icon: path.join(__dirname, process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
