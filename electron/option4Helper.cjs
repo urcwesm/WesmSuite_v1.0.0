@@ -5,7 +5,7 @@ const { spawn } = require('node:child_process');
 
 const CAL_FILE_NAME = 'nmms_calibration_v44_test.json';
 const REG_KEY_PATH = 'HKCU:\\Software\\URC-WESM-Suite-v44-test';
-const MAX_MW = 19.7;
+const MAX_MW = 20;
 
 const WIN_INPUT_CS = `
 using System;

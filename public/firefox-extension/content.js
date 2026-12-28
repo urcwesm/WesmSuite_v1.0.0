@@ -2,7 +2,7 @@
 'use strict';
 
 (function () {
-  const CONTENT_VERSION = '1.9.19';
+  const CONTENT_VERSION = '1.9.21';
   if (window.__urcWesmMpiBridgeLoaded && window.__urcWesmMpiBridgeVersion === CONTENT_VERSION) {
     return;
   }
@@ -514,7 +514,7 @@
   }
 
   function triggerElementClick(el) {
-    if (!el) return;
+    if (!el) return false;
     const target = resolveClickTarget(el) || el;
     const doc = target.ownerDocument || document;
     const win = doc.defaultView || window;
@@ -523,12 +523,18 @@
     try {
       const pageEl = target.wrappedJSObject || target;
       if (typeof pageEl.onclick === 'function') {
-        pageEl.onclick.call(pageEl);
-        return;
+        let evt;
+        try {
+          evt = new win.MouseEvent('click', { bubbles: true, cancelable: true, view: win });
+        } catch {
+          evt = undefined;
+        }
+        pageEl.onclick.call(pageEl, evt);
+        return true;
       }
       if (typeof pageEl.click === 'function') {
         pageEl.click();
-        return;
+        return true;
       }
     } catch {
       // fall back to MouseEvent dispatch
@@ -552,9 +558,16 @@
       target.dispatchEvent(new win.MouseEvent('mousedown', { ...baseOpts, buttons: 1 }));
       target.dispatchEvent(new win.MouseEvent('mouseup', { ...baseOpts, buttons: 0 }));
       target.dispatchEvent(new win.MouseEvent('click', { ...baseOpts, buttons: 0 }));
+      return true;
     } catch {
-      if (typeof target.click === 'function') target.click();
+      try {
+        if (typeof target.click === 'function') {
+          target.click();
+          return true;
+        }
+      } catch {}
     }
+    return false;
   }
 
   function describeElement(el) {
@@ -3963,7 +3976,7 @@
     const sel =
       'a, button, [role="tab"], .TabMenuItem, .TabMenuItemSelected, .ui-tabs-anchor, .gwt-TabBarItem, [onclick], li, td, th, div, span';
     const DENY_RE =
-      /\b(download|upload|export|submit|history|help|logout|log\s*out|cancel|close|delete|search|summary|report)\b/i;
+      /\b(download|upload|export|submit|history|help|logout|log\s*out|cancel|close|delete|search|summary|report|filter|filters)\b/i;
 
     const anchorBottom = datePanelRect
       ? datePanelRect.bottom
@@ -3988,6 +4001,13 @@
         const txt = cleanText(rawEl.innerText || rawEl.textContent || '');
         if (!txt || txt.length > 32) continue;
         if (DENY_RE.test(txt)) continue;
+        if (
+          /filter/i.test(
+            `${rawEl.id || ''} ${rawEl.name || ''} ${rawEl.getAttribute?.('title') || ''} ${rawEl.getAttribute?.('aria-label') || ''}`
+          )
+        ) {
+          continue;
+        }
         if (!/\bnominations?\b/i.test(txt)) continue;
         if (rawEl.querySelector && rawEl.querySelector('select, input, textarea, table')) continue;
 
@@ -4044,6 +4064,85 @@
       }
     }
     return best;
+  }
+
+  const BID_OFFER_REFRESH_ALLOW_RE =
+    /\b(refresh|reload|retrieve|search|query|get\s*data|load|go)\b/i;
+  const BID_OFFER_REFRESH_DENY_RE =
+    /filter|\b(sort|sorting|export|download|upload|submit|save|delete|remove|clear|reset|cancel|close|logout|logoff|log\s*out|login|log\s*in|sign\s*out|print|help|detail|details|popup|modal|apply|window\.open|openwindow|showmodaldialog)\b/i;
+
+  function findSafeBidOfferRefreshBtn(docsList, datePanelRect, dateControlRect) {
+    const sel =
+      'button, input[type="button"], input[type="submit"], input[type="image"], a, [role="button"], [id*="refresh" i], [id*="reload" i], [title*="refresh" i], [title*="reload" i], img[title], div[title], [onclick]';
+    const anchorRect = datePanelRect || dateControlRect || null;
+    const matches = [];
+    for (const doc of docsList) {
+      let els = [];
+      try {
+        els = doc.querySelectorAll(sel);
+      } catch {
+        continue;
+      }
+      for (const el of els) {
+        if (!isVisible(el) || isUnsafePopupElement(el)) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 240 || rect.height > 75) continue;
+
+        const visibleText = cleanText(
+          el.value ||
+            el.innerText ||
+            el.textContent ||
+            el.getAttribute('title') ||
+            el.getAttribute('alt') ||
+            el.getAttribute('aria-label') ||
+            ''
+        );
+        const rawMeta = cleanText(
+          `${el.id || ''} ${el.name || ''} ${typeof el.className === 'string' ? el.className : ''} ${el.getAttribute('title') || ''} ${el.getAttribute('alt') || ''} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('onclick') || ''} ${el.getAttribute('href') || ''}`
+        );
+        const richSignals = getRichElementSignals(el);
+        const allText = `${visibleText} ${rawMeta} ${richSignals}`.trim();
+        if (!allText || allText.length > 360) continue;
+
+        // Strictly never click Filter (including NewMaster1_FILTER, btn_filter, showFilter, etc.) or unsafe buttons
+        if (
+          BID_OFFER_REFRESH_DENY_RE.test(allText) ||
+          SAFE_PORTAL_TAB_DENY_RE.test(visibleText || richSignals) ||
+          POPUP_OR_UNSAFE_BTN_RE.test(visibleText || richSignals)
+        ) {
+          continue;
+        }
+
+        const explicitRefreshMeta =
+          /(?:refresh|reload|retrieve)/i.test(`${el.id || ''} ${el.getAttribute('title') || ''} ${el.getAttribute('alt') || ''} ${el.getAttribute('aria-label') || ''}`);
+        if (!BID_OFFER_REFRESH_ALLOW_RE.test(visibleText) && !explicitRefreshMeta) {
+          continue;
+        }
+
+        let score = BID_OFFER_REFRESH_ALLOW_RE.test(visibleText) ? 100 : 55;
+        if (/\b(refresh|reload|retrieve)\b/i.test(visibleText) || explicitRefreshMeta) score += 35;
+        const tag = (el.tagName || '').toLowerCase();
+        if (tag === 'button' || tag === 'input' || el.getAttribute('role') === 'button') score += 25;
+        if (el.getAttribute('onclick')) score += 10;
+
+        if (anchorRect) {
+          const topRect = getTopViewportRect(el);
+          if (topRect) {
+            const insidePanel =
+              topRect.top >= anchorRect.top - 16 &&
+              topRect.bottom <= anchorRect.bottom + 24 &&
+              topRect.left >= anchorRect.left - 40 &&
+              topRect.right <= anchorRect.right + 160;
+            if (insidePanel) score += 80;
+            else if (!explicitRefreshMeta) continue;
+          }
+        }
+
+        matches.push({ el, score });
+      }
+    }
+    matches.sort((a, b) => b.score - a.score);
+    return matches[0] ? matches[0].el : null;
   }
 
   async function prepareBidOfferNominationView(targetDateStr) {
@@ -4153,7 +4252,7 @@
         dateChanged = inputRes.dateChanged;
         if (dateChanged) {
           const curDocs = collectAccessibleDocs(document);
-          const refreshBtn = findSafeComplianceRefreshBtn(curDocs);
+          const refreshBtn = findSafeBidOfferRefreshBtn(curDocs, datePanelRect, dateControlRect);
           if (refreshBtn) {
             triggerElementClick(refreshBtn);
             await sleep(800);
@@ -4591,23 +4690,10 @@
           const docs = collectAccessibleDocs(document);
           const locHref = window.location.href || '';
           if (/\/logon\.do\b|\/login\b/i.test(locHref)) {
-            return { ok: true, skipped: true, method: 'login_page' };
+            return { ok: false, skipped: true, loginRequired: true, serverHit: false, method: 'login_page' };
           }
-          const isLoginOrErr = docs.some((d) => {
-            try {
-              const pw = d.querySelector('input[type="password"]');
-              if (pw && isVisible(pw)) return true;
-              const bodyTxt = cleanText(d.body?.innerText || '').slice(0, 1200);
-              if (/login\s+session\s+error|session\s+(?:has\s+)?expired|invalid\s+session/i.test(bodyTxt)) {
-                return true;
-              }
-            } catch {
-              // ignore frame access errors
-            }
-            return false;
-          });
-          if (isLoginOrErr) {
-            return { ok: true, skipped: true, method: 'login_page' };
+          if (hasLoginOrSessionError(docs)) {
+            return { ok: false, skipped: true, loginRequired: true, serverHit: false, method: 'login_page' };
           }
 
           // Check whether a file is currently attached waiting for manual Submit
@@ -4624,97 +4710,165 @@
           // Check whether an Upload & Submit dialog is open right now (never click Refresh over an open upload dialog)
           const hasDialogOpen = hasUploadSubmitDialog(docs);
 
-          // Always dispatch harmless passive activity so client-side idle timers reset too
+          // Always dispatch harmless passive activity across EVERY accessible document/iframe
+          // so client-side idle timers listening on document, body, or inside frames reset cleanly.
           const dispatchPassiveActivity = () => {
-            try {
-              const target = document.body || document.documentElement;
-              if (target) {
-                target.dispatchEvent(
-                  new MouseEvent('mousemove', { bubbles: true, cancelable: true, view: window })
-                );
-                target.dispatchEvent(
-                  new Event('scroll', { bubbles: false, cancelable: false })
-                );
+            for (const d of docs) {
+              try {
+                const dWin = d.defaultView || window;
+                const docTarget = d.body || d.documentElement;
+                const evtOpts = { bubbles: true, cancelable: true, view: dWin };
+                d.dispatchEvent(new dWin.MouseEvent('mousemove', evtOpts));
+                if (docTarget) {
+                  docTarget.dispatchEvent(new dWin.MouseEvent('mousemove', evtOpts));
+                  docTarget.dispatchEvent(new dWin.MouseEvent('mousedown', evtOpts));
+                  docTarget.dispatchEvent(new dWin.MouseEvent('mouseup', evtOpts));
+                  docTarget.dispatchEvent(new dWin.Event('scroll', { bubbles: false, cancelable: false }));
+                }
+              } catch {
+                // ignore frame dispatch error
               }
-            } catch {
-              // ignore
             }
+          };
+
+          const looksLikeExpiredHtml = (text) => {
+            const sample = String(text || '').slice(0, 3000);
+            if (!sample) return false;
+            return (
+              /login\s+session\s+error|session\s+(?:has\s+)?expired|invalid\s+session/i.test(sample) ||
+              (/<input[^>]+type\s*=\s*["']?password["']?/i.test(sample) && /j_username|j_password|logon\.do/i.test(sample))
+            );
+          };
+
+          // Collect same-origin URLs from both accessible child frames (where ABB/IEMOP apps often live)
+          // and the top window URL.
+          const collectSameOriginPingTargets = () => {
+            const seen = new Set();
+            const targets = [];
+            const pushIfSameOrigin = (rawUrl, winRef) => {
+              try {
+                if (!rawUrl || !/^https?:/i.test(rawUrl)) return;
+                if (/\/logon\.do\b|\/login\b|\/logout\b|\/logoff\b/i.test(rawUrl)) return;
+                const u = new URL(rawUrl);
+                if (u.origin !== window.location.origin) return;
+                const cleanUrl = `${u.origin}${u.pathname}${u.search}`;
+                if (seen.has(cleanUrl)) return;
+                seen.add(cleanUrl);
+                targets.push({ url: cleanUrl, winRef: winRef || window });
+              } catch {}
+            };
+            for (const d of docs) {
+              if (d !== document) {
+                try {
+                  pushIfSameOrigin(d.location && d.location.href, d.defaultView || window);
+                } catch {}
+              }
+            }
+            pushIfSameOrigin(locHref, window);
+            return targets;
           };
 
           // Helper: silent page-world same-origin XHR GET (reuses the tab's own TLS/mTLS socket & JSESSIONID cookie;
           // NEVER uses extension-context fetch() so it won't spawn a separate TLS session or cert modal).
-          const sendPageSameOriginKeepAlive = () =>
+          // Omits X-Requested-With so legacy Struts/Java/ABB .do endpoints treat it like a normal authenticated request.
+          const sendSingleXhrGet = (urlStr, winRef) =>
             new Promise((resolve) => {
-              const now = Date.now();
-              if (window.__urcKeepAliveXhrCooldownUntil && now < window.__urcKeepAliveXhrCooldownUntil) {
-                resolve(false);
-                return;
-              }
               try {
-                const rawWin = window.wrappedJSObject || window;
-                const XhrCtor = rawWin.XMLHttpRequest;
+                const rawWin = (winRef && (winRef.wrappedJSObject || winRef)) || window.wrappedJSObject || window;
+                const XhrCtor = rawWin.XMLHttpRequest || (window.wrappedJSObject && window.wrappedJSObject.XMLHttpRequest);
                 if (typeof XhrCtor !== 'function') {
-                  resolve(false);
+                  resolve({ ok: false, loginRequired: false });
                   return;
                 }
-                const targetUrl = new URL(locHref);
-                if (targetUrl.origin !== window.location.origin) {
-                  resolve(false);
-                  return;
-                }
-                const pingUrl = `${targetUrl.origin}${targetUrl.pathname}${targetUrl.search}`;
                 const xhr = new XhrCtor();
-                xhr.open('GET', pingUrl, true);
+                xhr.open('GET', urlStr, true);
                 xhr.timeout = 5000;
                 try {
                   xhr.setRequestHeader('Cache-Control', 'no-cache');
-                  xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+                  xhr.setRequestHeader('Pragma', 'no-cache');
                 } catch {
                   // ignore restricted header error
                 }
                 let done = false;
-                const finish = (ok) => {
+                const finish = (result) => {
                   if (done) return;
                   done = true;
-                  resolve(ok);
+                  resolve(result);
                 };
                 xhr.onload = () => {
                   try {
                     const status = Number(xhr.status) || 0;
                     const finalUrl = String(xhr.responseURL || '');
                     const redirectedToLogin = /\/logon\.do\b|\/login\b/i.test(finalUrl);
-                    if (status >= 200 && status < 400 && !redirectedToLogin) {
-                      finish(true);
+                    const bodyExpired = looksLikeExpiredHtml(xhr.responseText || '');
+                    if (redirectedToLogin || bodyExpired) {
+                      finish({ ok: false, loginRequired: true, serverHit: true });
+                      return;
+                    }
+                    if (status >= 200 && status < 400) {
+                      finish({ ok: true, loginRequired: false, serverHit: true });
                     } else {
-                      window.__urcKeepAliveXhrCooldownUntil = Date.now() + 3 * 60 * 1000;
-                      finish(false);
+                      finish({ ok: false, loginRequired: status === 401 || status === 403, serverHit: status > 0 });
                     }
                   } catch {
-                    finish(false);
+                    finish({ ok: false, loginRequired: false, serverHit: false });
                   }
                 };
-                xhr.onerror = () => {
-                  window.__urcKeepAliveXhrCooldownUntil = Date.now() + 3 * 60 * 1000;
-                  finish(false);
-                };
-                xhr.ontimeout = () => {
-                  finish(false);
-                };
+                xhr.onerror = () => finish({ ok: false, loginRequired: false, serverHit: false });
+                xhr.ontimeout = () => finish({ ok: false, loginRequired: false, serverHit: false });
                 xhr.send();
-                setTimeout(() => finish(false), 5500);
+                setTimeout(() => finish({ ok: false, loginRequired: false, serverHit: false }), 5500);
               } catch {
-                window.__urcKeepAliveXhrCooldownUntil = Date.now() + 3 * 60 * 1000;
-                resolve(false);
+                resolve({ ok: false, loginRequired: false, serverHit: false });
               }
             });
 
-          // 1. If safe (no attached file and no open upload dialog), prefer clicking the page's own
-          // Refresh / Reload / Retrieve / Search toolbar button — handles both text buttons and icon-only _REFRESH controls.
+          const sendPageSameOriginKeepAlive = async () => {
+            const now = Date.now();
+            if (window.__urcKeepAliveXhrCooldownUntil && now < window.__urcKeepAliveXhrCooldownUntil) {
+              return { ok: false, loginRequired: false, serverHit: false };
+            }
+            const targets = collectSameOriginPingTargets();
+            let sawLoginRequired = false;
+            let anyServerHit = false;
+            for (const t of targets) {
+              const res = await sendSingleXhrGet(t.url, t.winRef);
+              if (res.serverHit) anyServerHit = true;
+              if (res.ok) {
+                window.__urcKeepAliveXhrCooldownUntil = 0;
+                return { ok: true, loginRequired: false, serverHit: true };
+              }
+              if (res.loginRequired) {
+                sawLoginRequired = true;
+              }
+            }
+            // Short 30s cooldown on hard failure so Keep-Alive recovers quickly instead of stalling 3 minutes
+            window.__urcKeepAliveXhrCooldownUntil = Date.now() + 30 * 1000;
+            return { ok: false, loginRequired: sawLoginRequired, serverHit: anyServerHit };
+          };
+
+          dispatchPassiveActivity();
+
+          // 1. Always run a real lightweight same-origin page-world GET XHR first to extend server JSESSIONID
+          // (safe even when a file is attached or Upload & Submit dialog is open; zero cert popups).
+          const xhrRes = await sendPageSameOriginKeepAlive();
+          if (xhrRes.loginRequired) {
+            return {
+              ok: false,
+              loginRequired: true,
+              serverHit: xhrRes.serverHit,
+              method: 'session_expired',
+            };
+          }
+
+          // 2. If safe (no attached file and no open upload dialog), also click a genuine Refresh/Reload/Retrieve
+          // button so any separate UI-level idle timer or portal viewstate/CSRF token refreshes too.
+          let clickedRefresh = false;
           if (!hasPendingFile && !hasDialogOpen) {
             const SAFE_KEEP_ALIVE_RE =
               /\b(refresh|reload|retrieve|search|query|refresh\s*data|refresh\s*now)\b/i;
             const UNSAFE_KEEP_ALIVE_RE =
-              /\b(upload|submit|save|delete|remove|clear|cancel|close|logout|logoff|log\s*out|login|log\s*in|sign\s*out|export|download|print|help|detail|details|popup|modal|reset|window\.open|openwindow|showmodaldialog)\b/i;
+              /filter|\b(upload|submit|save|delete|remove|clear|cancel|close|logout|logoff|log\s*out|login|log\s*in|sign\s*out|export|download|print|help|detail|details|popup|modal|reset|window\.open|openwindow|showmodaldialog)\b/i;
             const btnSel =
               'button, input[type="button"], input[type="submit"], input[type="image"], a, [role="button"], [id*="refresh" i], [id*="reload" i], [title*="refresh" i], [title*="reload" i], [alt*="refresh" i], img[title], div[title], [onclick*="refresh" i]';
             let bestBtn = null;
@@ -4727,14 +4881,9 @@
                 continue;
               }
               for (const el of els) {
-                if (!isVisible(el)) continue;
+                if (!isVisible(el) || isUnsafePopupElement(el)) continue;
                 const rect = el.getBoundingClientRect();
                 if (rect.width > 240 || rect.height > 75 || rect.width < 10 || rect.height < 10) continue;
-                const tgt = String(el.getAttribute('target') || '').toLowerCase();
-                if (tgt === '_blank' || tgt === '_new') continue;
-                const rawOnclick = String(el.getAttribute('onclick') || '');
-                const rawHref = String(el.getAttribute('href') || '');
-                if (/window\.open|openwindow|showmodaldialog/i.test(`${rawOnclick} ${rawHref}`)) continue;
 
                 const visibleLabel = cleanText(
                   el.value ||
@@ -4746,7 +4895,7 @@
                     ''
                 );
                 const sig = cleanText(
-                  `${visibleLabel} ${el.id || ''} ${el.name || ''} ${rawOnclick}`
+                  `${visibleLabel} ${el.id || ''} ${el.name || ''} ${String(el.getAttribute('onclick') || '')}`
                 );
                 if (!sig || sig.length > 180) continue;
                 if (UNSAFE_KEEP_ALIVE_RE.test(sig)) continue;
@@ -4769,23 +4918,23 @@
             }
 
             if (bestBtn) {
-              dispatchPassiveActivity();
-              triggerElementClick(bestBtn);
-              return { ok: true, method: 'refresh_btn', serverHit: true };
+              clickedRefresh = triggerElementClick(bestBtn);
             }
           }
 
-          // 2. Fallback: real lightweight same-origin page-world GET XHR (keeps server-side JSESSIONID alive
-          // even when no Refresh button is visible or while an Upload & Submit dialog is open)
-          dispatchPassiveActivity();
-          const xhrOk = await sendPageSameOriginKeepAlive();
-          if (xhrOk) {
-            return { ok: true, method: 'same_origin_xhr', serverHit: true };
+          if (xhrRes.ok && clickedRefresh) {
+            return { ok: true, method: 'xhr+refresh_btn', serverHit: true, loginRequired: false };
+          }
+          if (xhrRes.ok) {
+            return { ok: true, method: 'same_origin_xhr', serverHit: true, loginRequired: false };
+          }
+          if (clickedRefresh) {
+            return { ok: true, method: 'refresh_btn', serverHit: true, loginRequired: false };
           }
 
-          return { ok: true, method: 'passive_activity', serverHit: false };
+          return { ok: true, method: 'passive_activity', serverHit: false, loginRequired: false };
         } catch {
-          return { ok: false, skipped: true };
+          return { ok: false, skipped: true, serverHit: false };
         }
       })();
     }

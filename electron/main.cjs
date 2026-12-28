@@ -96,7 +96,7 @@ const INSTANT_SPLASH_HTML =
       .box{text-align:center}
       .t{font-size:20px;font-weight:800;letter-spacing:-0.02em}
       .s{margin-top:6px;font-size:12px;color:#94a3b8}
-    </style></head><body><div class="box"><div class="t">URC-WESM Suite v1.0.7</div><div class="s">Opening workspace...</div></div></body></html>`
+    </style></head><body><div class="box"><div class="t">URC-WESM Suite v1.0.8</div><div class="s">Opening workspace...</div></div></body></html>`
   );
 
 function getWindowStatePayload() {
@@ -147,7 +147,7 @@ async function createDesktopWindow() {
     show: true,
     autoHideMenuBar: true,
     backgroundColor: '#090d16',
-    title: 'URC-WESM Suite v1.0.7',
+    title: 'URC-WESM Suite v1.0.8',
     icon: path.join(__dirname, process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -1204,6 +1204,23 @@ ipcMain.handle('desktop:open-firefox-debugging', async () => {
   }
   const launched = launchFirefoxDebuggingUrl(debugUrl);
   return { ok: true, launched, debugUrl };
+});
+
+ipcMain.handle('desktop:read-clipboard', () => {
+  try {
+    return {
+      ok: true,
+      text: clipboard.readText() || '',
+      html: clipboard.readHTML() || '',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      text: '',
+      html: '',
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 });
 
 function autoLoadFirefoxTemporaryAddon(manifestPath) {

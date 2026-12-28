@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('desktopAPI', {
   checkExistingFiles: (payload) => ipcRenderer.invoke('desktop:check-existing-files', payload),
   saveFilesToFolder: (payload) => ipcRenderer.invoke('desktop:save-files-to-folder', payload),
   captureScreen: (payload) => ipcRenderer.invoke('desktop:capture-screen', payload),
+  readClipboard: () => ipcRenderer.invoke('desktop:read-clipboard'),
   openComplianceWindow: (payload) => ipcRenderer.invoke('desktop:open-compliance-window', payload),
   updateComplianceWindow: (payload) => ipcRenderer.invoke('desktop:update-compliance-window', payload),
   closeComplianceWindow: () => ipcRenderer.invoke('desktop:close-compliance-window'),

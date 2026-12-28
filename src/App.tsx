@@ -39,6 +39,7 @@ declare global {
         renameDuplicates?: boolean;
       }) => Promise<{ ok: boolean; savedDir?: string; fileCount?: number; savedPaths?: string[]; savedFileNames?: string[]; error?: string }>;
       captureScreen?: (payload?: { point?: { x: number; y: number }; ensureMpiAndClockVisible?: boolean }) => Promise<{ ok: boolean; base64?: string; width?: number; height?: number; error?: string }>;
+      readClipboard?: () => Promise<{ ok: boolean; text?: string; html?: string; error?: string }>;
       openComplianceWindow?: (payload: ComplianceIntervalsWindowPayload) => Promise<{ ok: boolean; error?: string }>;
       updateComplianceWindow?: (payload: ComplianceIntervalsWindowPayload) => Promise<{ ok: boolean }>;
       closeComplianceWindow?: () => Promise<{ ok: boolean }>;

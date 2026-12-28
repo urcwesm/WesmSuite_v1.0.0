@@ -317,6 +317,14 @@ async function createApp(options: StartServerOptions = {}) {
     } | null;
     scrapeResults: Map<string, any>;
     latestScrapeData: any | null;
+    keepAliveEnabled: boolean;
+    lastKeepAlive: {
+      at: string;
+      ok: boolean;
+      method: string;
+      serverHit: boolean;
+      loginRequired: boolean;
+    } | null;
   } = {
     lastHeartbeatAt: 0,
     mpiTabOpen: false,
@@ -328,6 +336,8 @@ async function createApp(options: StartServerOptions = {}) {
     pendingScrapeJob: null,
     scrapeResults: new Map(),
     latestScrapeData: null,
+    keepAliveEnabled: false,
+    lastKeepAlive: null,
   };
 
   const applyBridgeCors = (req: Request, res: Response) => {
@@ -362,6 +372,16 @@ async function createApp(options: StartServerOptions = {}) {
       typeof req.body?.tabUrl === 'string' ? req.body.tabUrl.slice(0, 500) : '';
     mpiBridgeState.extensionVersion =
       typeof req.body?.version === 'string' ? req.body.version.slice(0, 32) : '';
+    const kaStatus = req.body?.keepAliveStatus;
+    if (kaStatus && typeof kaStatus === 'object' && typeof kaStatus.at === 'string') {
+      mpiBridgeState.lastKeepAlive = {
+        at: kaStatus.at.slice(0, 40),
+        ok: Boolean(kaStatus.ok),
+        method: typeof kaStatus.method === 'string' ? kaStatus.method.slice(0, 40) : '',
+        serverHit: Boolean(kaStatus.serverHit),
+        loginRequired: Boolean(kaStatus.loginRequired),
+      };
+    }
     const extBusyUpload = Boolean(req.body?.busyUpload);
     const extActiveJobId =
       typeof req.body?.activeJobId === 'string' ? req.body.activeJobId.trim() : '';
@@ -409,7 +429,22 @@ async function createApp(options: StartServerOptions = {}) {
       }
     }
 
-    res.json({ ok: true, pendingJob: jobToSend, pendingScrapeJob: scrapeJobToSend });
+    res.json({
+      ok: true,
+      pendingJob: jobToSend,
+      pendingScrapeJob: scrapeJobToSend,
+      keepAliveEnabled: mpiBridgeState.keepAliveEnabled,
+      keepAliveIntervalMs: 60000,
+    });
+  });
+
+  app.post('/api/mpi-bridge/keepalive-config', (req: Request, res: Response) => {
+    applyBridgeCors(req, res);
+    mpiBridgeState.keepAliveEnabled = Boolean(req.body?.enabled);
+    if (!mpiBridgeState.keepAliveEnabled) {
+      mpiBridgeState.lastKeepAlive = null;
+    }
+    res.json({ ok: true, keepAliveEnabled: mpiBridgeState.keepAliveEnabled });
   });
 
   app.get('/api/mpi-bridge/status', (req: Request, res: Response) => {
@@ -422,6 +457,8 @@ async function createApp(options: StartServerOptions = {}) {
       tabTitle: connected ? mpiBridgeState.tabTitle : '',
       extensionVersion: connected ? mpiBridgeState.extensionVersion : '',
       bridgePort: MPI_BRIDGE_PORT,
+      keepAliveEnabled: mpiBridgeState.keepAliveEnabled,
+      lastKeepAlive: connected ? mpiBridgeState.lastKeepAlive : null,
     });
   });
 
@@ -673,7 +710,15 @@ async function createApp(options: StartServerOptions = {}) {
       browserTabs: Array.isArray(req.body?.browserTabs) ? req.body.browserTabs.slice(0, 10) : [],
     };
     mpiBridgeState.scrapeResults.set(jobId, payload);
-    if (payload.ok && payload.mode !== 'keepalive' && payload.mode !== 'prepare_nomination_view') {
+    if (payload.mode === 'keepalive') {
+      mpiBridgeState.lastKeepAlive = {
+        at: payload.capturedAt,
+        ok: payload.ok,
+        method: payload.method,
+        serverHit: Boolean(req.body?.serverHit),
+        loginRequired: payload.loginRequired,
+      };
+    } else if (payload.ok && payload.mode !== 'prepare_nomination_view') {
       mpiBridgeState.latestScrapeData = payload;
     }
     if (mpiBridgeState.scrapeResults.size > 15) {

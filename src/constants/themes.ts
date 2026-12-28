@@ -1,6 +1,6 @@
 import { AppSettings, ThemeDefinition } from '../types/wesm';
 
-export const APP_DEFAULT_VERSION = '1.0.7';
+export const APP_DEFAULT_VERSION = '1.0.8';
 
 export const THEME_BANK: Record<string, ThemeDefinition> = {
   'Cyber Studio (Dark)': {
@@ -218,6 +218,16 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 };
 
 export const RELEASE_HISTORY = [
+  {
+    version: 'v1.0.8',
+    date: 'December 27, 2026',
+    title: 'Autonomous MPI Keep-Alive, Excel Ctrl+V Paste, Screenshot Fix & Steady 3D Buttons',
+    notes: [
+      'Autonomous MPI Keep-Alive (Bridge v1.9.21): Moved the 60-second Keep-Alive loop into the Firefox background extension so it keeps every open MPI tab active even when minimized or away from Option 4, hardened same-origin XHR pings across child frames (checking for expired login HTML), and added an ON (Login MPI) indicator when re-login is needed.',
+      'Option 4 Excel Ctrl+V Paste (0–20 MW) & Screenshot Fix (Bridge v1.9.20): Enabled direct Ctrl+V pasting of numeric values (0–20 MW) from Excel with native Electron clipboard fallback (no Paste button or right-click menu), aligned XML export validation to 20 MW, and fixed Screenshot accidentally clicking the Filter button instead of the safe Refresh control.',
+      'Option 4 Floating Menu & Non-Shifting 3D Buttons: Detached the Option 4 Menu dropdown into a viewport-clamped portal so opening it never triggers scrollbars or shifts the panel, and updated 3D button press animations to use transform and shadow instead of changing border thickness so pressing buttons never moves the surrounding UI.',
+    ],
+  },
   {
     version: 'v1.0.7',
     date: 'December 26, 2026',

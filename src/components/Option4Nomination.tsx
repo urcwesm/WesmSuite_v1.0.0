@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Activity,
@@ -211,10 +211,11 @@ const COMPLIANCE_RANGE_STORAGE_KEY = 'urc_wesm_opt4_compliance_range_v1';
 const COMPLIANCE_AUTOREFRESH_STORAGE_KEY = 'urc_wesm_opt4_compliance_autorefresh_v1';
 const COMPLIANCE_FILTER_MODE_STORAGE_KEY = 'urc_wesm_opt4_compliance_filter_mode_v1';
 const PANEL_SIZES_STORAGE_KEY = 'urc_wesm_opt4_panel_sizes_v1';
-const MPI_KEEP_ALIVE_INTERVAL_MS = 90 * 1000;
+const MPI_KEEP_ALIVE_INTERVAL_MS = 60 * 1000;
 const MPI_KEEP_ALIVE_MIN_EXT_VERSION: [number, number, number] = [1, 9, 14];
-const LATEST_FIREFOX_EXT_VERSION: [number, number, number] = [1, 9, 19];
-const LATEST_FIREFOX_EXT_VERSION_STR = '1.9.19';
+const MPI_KEEP_ALIVE_AUTONOMOUS_EXT_VERSION: [number, number, number] = [1, 9, 21];
+const LATEST_FIREFOX_EXT_VERSION: [number, number, number] = [1, 9, 21];
+const LATEST_FIREFOX_EXT_VERSION_STR = '1.9.21';
 // Always defaults to OFF on every fresh app startup (not persisted in localStorage)
 let sessionMpiKeepAliveEnabled = false;
 function isExtVersionAtLeast(ver: string, minParts: [number, number, number]): boolean {
@@ -229,6 +230,7 @@ function isExtVersionAtLeast(ver: string, minParts: [number, number, number]): b
 }
 const INTERVAL_HEADERS = ['05', '10', '15', '20', '25', '30', '35', '40', '45', '50', '55', '00'];
 const MAX_MW = 19.7;
+const CELL_INPUT_MAX_MW = 20;
 
 const BLOCKS_MIN_H = 110;
 const CLOCK_MIN_H = 110;
@@ -505,8 +507,72 @@ function createFilledGrid(defaultValue: number): number[][] {
   return Array.from({ length: 24 }, () => Array.from({ length: 12 }, () => defaultValue));
 }
 
+const STRICT_NUMBER_RE = /^(?:\d+(?:\.\d+)?|\.\d+)$/;
+const THOUSANDS_NUMBER_RE = /^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/;
+
 function clampMw(raw: number): number {
-  return Math.max(0, Math.min(MAX_MW, Math.round(raw * 10000) / 10000));
+  return Math.max(0, Math.min(CELL_INPUT_MAX_MW, Math.round(raw * 10000) / 10000));
+}
+
+function parseStrictCellNumber(raw: string): number | null {
+  let s = String(raw ?? '')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\u00A0/g, ' ')
+    .trim();
+  if (!s) return null;
+  // Unwrap Excel quoted CSV/TSV cell text if present
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+    s = s.slice(1, -1).trim();
+  }
+  if (!s) return null;
+  const normalized = THOUSANDS_NUMBER_RE.test(s) ? s.replace(/,/g, '') : s;
+  if (!STRICT_NUMBER_RE.test(normalized)) return null;
+  const num = Number(normalized);
+  if (!Number.isFinite(num) || num < 0 || num > CELL_INPUT_MAX_MW) return null;
+  return Math.round(num * 10000) / 10000;
+}
+
+function extractClipboardMatrixFromStrings(plain: string, html: string): string[][] {
+  if (plain && plain.length > 0) {
+    const cleaned = plain.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const rawLines = cleaned.split('\n');
+    // Excel always appends a single trailing newline when copying cells
+    while (rawLines.length > 0 && rawLines[rawLines.length - 1] === '') {
+      rawLines.pop();
+    }
+    if (rawLines.length > 0) {
+      return rawLines.map((line) => line.split('\t'));
+    }
+  }
+  if (html && typeof DOMParser !== 'undefined') {
+    try {
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const rows = Array.from(doc.querySelectorAll('table tr'));
+      if (rows.length > 0) {
+        const matrix = rows
+          .map((tr) =>
+            Array.from(tr.querySelectorAll('td, th')).map((cell) =>
+              (cell.textContent || '')
+                .replace(/[\u200B-\u200D\uFEFF]/g, '')
+                .replace(/\u00a0/g, ' ')
+                .trim()
+            )
+          )
+          .filter((r) => r.length > 0);
+        if (matrix.length > 0) return matrix;
+      }
+    } catch {
+      // ignore malformed HTML clipboard payloads
+    }
+  }
+  return [];
+}
+
+function extractClipboardMatrix(clipboardData: DataTransfer | null): string[][] {
+  if (!clipboardData) return [];
+  const plain = clipboardData.getData('text/plain') || clipboardData.getData('text') || '';
+  const html = clipboardData.getData('text/html') || '';
+  return extractClipboardMatrixFromStrings(plain, html);
 }
 
 function formatGridCell(val: number): string {
@@ -622,6 +688,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
   const [inlineEditing, setInlineEditing] = useState<{ h: number; m: number; text: string } | null>(null);
 
   const [pasteFeedback, setPasteFeedback] = useState<string>('');
+  const lastDomPasteAtRef = useRef<number>(0);
   const [liveNow, setLiveNow] = useState<Date>(() => new Date());
 
   // Real PS1 Desktop status (calibration + registry template)
@@ -633,12 +700,20 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
     tabTitle: string;
     extensionVersion: string;
     bridgePort: number;
+    lastKeepAlive?: {
+      at: string;
+      ok: boolean;
+      method: string;
+      serverHit: boolean;
+      loginRequired: boolean;
+    } | null;
   }>({
     connected: false,
     mpiTabOpen: false,
     tabTitle: '',
     extensionVersion: '',
     bridgePort: 47821,
+    lastKeepAlive: null,
   });
   const [bridgeChecked, setBridgeChecked] = useState(false);
   const [showFirefoxSetup, setShowFirefoxSetup] = useState<boolean>(false);
@@ -670,10 +745,43 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
   const [mpiKeepAliveEnabled, setMpiKeepAliveEnabled] = useState<boolean>(() => sessionMpiKeepAliveEnabled);
   const [showToolsMenu, setShowToolsMenu] = useState<boolean>(false);
   const [showPanelViewMenu, setShowPanelViewMenu] = useState<boolean>(false);
+  const [toolsMenuPos, setToolsMenuPos] = useState<{ left: number; top: number; maxHeight: number }>({
+    left: 16,
+    top: 80,
+    maxHeight: 520,
+  });
   const toolsMenuRef = useRef<HTMLDivElement>(null);
+  const toolsMenuDropdownRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!showToolsMenu) setShowPanelViewMenu(false);
+  }, [showToolsMenu]);
+
+  useLayoutEffect(() => {
+    if (!showToolsMenu) return;
+    const updatePos = () => {
+      const trigger = toolsMenuRef.current;
+      if (!trigger) return;
+      const rect = trigger.getBoundingClientRect();
+      const menuWidth = 288; // w-72
+      const left = Math.max(8, Math.min(rect.left, window.innerWidth - menuWidth - 8));
+      const top = Math.max(8, rect.bottom + 8);
+      const maxHeight = Math.max(180, window.innerHeight - top - 12);
+      setToolsMenuPos({ left: Math.round(left), top: Math.round(top), maxHeight: Math.round(maxHeight) });
+    };
+    updatePos();
+    const handleScroll = (ev: Event) => {
+      if (toolsMenuDropdownRef.current && toolsMenuDropdownRef.current.contains(ev.target as Node)) {
+        return;
+      }
+      updatePos();
+    };
+    window.addEventListener('resize', updatePos);
+    window.addEventListener('scroll', handleScroll, true);
+    return () => {
+      window.removeEventListener('resize', updatePos);
+      window.removeEventListener('scroll', handleScroll, true);
+    };
   }, [showToolsMenu]);
   const [rtdMode, setRtdMode] = useState<RtdTimingMode>(() => loadSavedRtdMode());
   const [rtdSoundEnabled, setRtdSoundEnabled] = useState<boolean>(() => loadSavedRtdSound());
@@ -986,7 +1094,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
       LATEST_FIREFOX_EXT_VERSION
     );
 
-    // Only skip reinstalling when already connected on the latest version (v1.9.19+)
+    // Only skip reinstalling when already connected on the latest version (v1.9.21+)
     if (bridgeStatus.connected && isUpToDate) {
       setExtSetupProgress({ percent: 30, label: 'Checking Firefox connection...', state: 'running' });
       try {
@@ -1090,6 +1198,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
           tabTitle: typeof data.tabTitle === 'string' ? data.tabTitle : '',
           extensionVersion: typeof data.extensionVersion === 'string' ? data.extensionVersion : '',
           bridgePort: Number(data.bridgePort) || 47821,
+          lastKeepAlive: data.lastKeepAlive || null,
         });
       }
     } catch {
@@ -1201,12 +1310,22 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
 
   useEffect(() => {
     sessionMpiKeepAliveEnabled = mpiKeepAliveEnabled;
+    void fetch('/api/mpi-bridge/keepalive-config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: mpiKeepAliveEnabled }),
+    }).catch(() => {
+      // ignore transient network failures
+    });
   }, [mpiKeepAliveEnabled]);
 
-  // Silent MPI session keep-alive: no alerts, no focus stealing, no mouse movement.
-  // Pauses automatically while busy (Upload/Export/Attach) or while Compliance auto-refresh is active.
+  // Fallback silent Keep-Alive trigger for older extensions (v1.9.14–v1.9.20).
+  // Bridge v1.9.21+ runs Keep-Alive autonomously inside Firefox every 60s even when Option 4 is minimized or closed.
   useEffect(() => {
     if (!mpiKeepAliveEnabled) return;
+    const extVer = bridgeStatus.extensionVersion || '';
+    if (isExtVersionAtLeast(extVer, MPI_KEEP_ALIVE_AUTONOMOUS_EXT_VERSION)) return;
+
     let cancelled = false;
     let inFlight = false;
 
@@ -1214,9 +1333,8 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
       if (cancelled || inFlight) return;
       if (!bridgeStatus.connected || !bridgeStatus.mpiTabOpen) return;
       // Never send keepalive jobs to older extensions (< 1.9.14), which call fetch() and trigger cert popups
-      if (!isExtVersionAtLeast(bridgeStatus.extensionVersion || '', MPI_KEEP_ALIVE_MIN_EXT_VERSION)) return;
+      if (!isExtVersionAtLeast(extVer, MPI_KEEP_ALIVE_MIN_EXT_VERSION)) return;
       if (busyState || uploadingRef.current || complianceLoadingRef.current) return;
-      if (showComplianceGraph && complianceAutoRefresh) return;
       if (Date.now() - lastKeepAliveSentAtRef.current < 30000) return;
       inFlight = true;
       lastKeepAliveSentAtRef.current = Date.now();
@@ -1245,7 +1363,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
       window.clearTimeout(initialTimer);
       window.clearInterval(intervalId);
     };
-  }, [mpiKeepAliveEnabled, bridgeStatus.connected, bridgeStatus.mpiTabOpen, bridgeStatus.extensionVersion, busyState, showComplianceGraph, complianceAutoRefresh]);
+  }, [mpiKeepAliveEnabled, bridgeStatus.connected, bridgeStatus.mpiTabOpen, bridgeStatus.extensionVersion, busyState]);
 
   const buildComplianceWindowPayload = (): ComplianceIntervalsWindowPayload => {
     const rawPts = complianceData?.compliancePoints || [];
@@ -1355,12 +1473,23 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
-      if (toolsMenuRef.current && !toolsMenuRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        !toolsMenuRef.current?.contains(target) &&
+        !toolsMenuDropdownRef.current?.contains(target)
+      ) {
         setShowToolsMenu(false);
       }
     };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowToolsMenu(false);
+    };
     window.addEventListener('mousedown', handleClickOutside);
-    return () => window.removeEventListener('mousedown', handleClickOutside);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, []);
 
   // Global mouseup listener to cleanly end drag selection even outside table
@@ -1592,16 +1721,32 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
     return { count, clamped };
   };
 
+  const showTemporaryFeedback = (msg: string, ms = 3000) => {
+    setPasteFeedback(msg);
+    setTimeout(() => setPasteFeedback(''), ms);
+  };
+
   const commitTypingBuffer = () => {
     if (!typingBuffer) return;
-    const num = parseFloat(typingBuffer);
-    if (Number.isFinite(num)) {
-      const { count, clamped } = applyValueToSelection(num);
-      const cappedNote = num > MAX_MW ? ` (capped at ${MAX_MW} MW)` : '';
-      setPasteFeedback(`Applied ${clamped} MW to ${count} cell(s)${cappedNote}.`);
-      setTimeout(() => setPasteFeedback(''), 2500);
+    const parsed = parseStrictCellNumber(typingBuffer);
+    if (parsed !== null) {
+      const { count, clamped } = applyValueToSelection(parsed);
+      showTemporaryFeedback(`Applied ${clamped} MW to ${count} cell(s).`, 2500);
+    } else {
+      showTemporaryFeedback(`Numbers only ranging from 0 to ${CELL_INPUT_MAX_MW}.`, 3000);
     }
     setTypingBuffer('');
+  };
+
+  const commitInlineEdit = (rawText: string) => {
+    const trimmed = rawText.trim();
+    if (!trimmed) return;
+    const parsed = parseStrictCellNumber(trimmed);
+    if (parsed !== null) {
+      applyValueToSelection(parsed);
+    } else {
+      showTemporaryFeedback(`Numbers only ranging from 0 to ${CELL_INPUT_MAX_MW}.`, 3000);
+    }
   };
 
   const handleCellMouseDown = (h: number, m: number, e: React.MouseEvent) => {
@@ -1609,14 +1754,22 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
       return;
     }
     if (inlineEditing) {
-      const num = parseFloat(inlineEditing.text);
-      if (Number.isFinite(num)) {
-        applyValueToSelection(num);
-      }
+      commitInlineEdit(inlineEditing.text);
       setInlineEditing(null);
     }
     if (typingBuffer) {
       commitTypingBuffer();
+    }
+
+    if (e.button === 2) {
+      // Preserve multi-cell selection if user right-clicks inside the selected range
+      const idx = h * 12 + m;
+      if (idx < selectionBounds.minIdx || idx > selectionBounds.maxIdx) {
+        setSelStart({ h, m });
+        setSelEnd({ h, m });
+      }
+      gridContainerRef.current?.focus({ preventScroll: true });
+      return;
     }
 
     if (e.shiftKey) {
@@ -1713,7 +1866,15 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
       return;
     }
 
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
+      scheduleClipboardFallbackPaste();
+      return;
+    }
+
+    if (e.shiftKey && e.key === 'Insert') {
+      scheduleClipboardFallbackPaste();
+      return;
+    }
 
     if (/^[0-9.]$/.test(e.key)) {
       e.preventDefault();
@@ -1766,34 +1927,63 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
     }
   };
 
-  const applyPastedText = (rawText: string) => {
-    const lines = rawText
-      .replace(/\r\n/g, '\n')
-      .replace(/\r/g, '\n')
-      .split('\n')
-      .filter((l, idx, arr) => !(idx === arr.length - 1 && l.trim() === ''));
+  const applyPastedMatrix = (
+    matrix: string[][],
+    startHOverride?: number,
+    startMOverride?: number
+  ) => {
+    if (matrix.length === 0) return;
 
-    if (lines.length === 0) return;
+    const isSingleValue = matrix.length === 1 && matrix[0].length === 1;
+    const startH = startHOverride ?? selectionBounds.minH;
+    const startM = startMOverride ?? selectionBounds.minM;
 
-    const startH = selectionBounds.minH;
-    const startM = selectionBounds.minM;
+    if (isSingleValue) {
+      const rawCell = matrix[0][0] ?? '';
+      const parsed = parseStrictCellNumber(rawCell);
+      if (parsed === null) {
+        showTemporaryFeedback(
+          `Invalid clipboard value — numbers only ranging from 0 to ${CELL_INPUT_MAX_MW}.`,
+          3500
+        );
+        return;
+      }
+      if (startHOverride !== undefined && startMOverride !== undefined && selectionBounds.count === 1) {
+        setCurrentGrid((prev) => {
+          const next = prev.map((r) => [...r]);
+          next[startHOverride][startMOverride] = parsed;
+          return next;
+        });
+        showTemporaryFeedback(
+          `Pasted ${parsed} MW at Hr ${startHOverride + 1}:${INTERVAL_HEADERS[startMOverride]}`,
+          3000
+        );
+        onLog(`Pasted ${parsed} MW value from Excel into Option 4 grid`, 'success');
+      } else {
+        const { count } = applyValueToSelection(parsed);
+        showTemporaryFeedback(`Pasted ${parsed} MW into ${count} selected cell(s).`, 3000);
+        onLog(`Pasted ${parsed} MW into ${count} Option 4 cell(s) from Excel`, 'success');
+      }
+      return;
+    }
+
     let pastedCount = 0;
     let invalidCount = 0;
 
     setCurrentGrid((prev) => {
       const next = prev.map((r) => [...r]);
-      for (let rOff = 0; rOff < lines.length; rOff++) {
+      for (let rOff = 0; rOff < matrix.length; rOff++) {
         const targetH = startH + rOff;
         if (targetH >= 24) break;
-        const cols = lines[rOff].split('\t');
+        const cols = matrix[rOff];
         for (let cOff = 0; cOff < cols.length; cOff++) {
           const targetM = startM + cOff;
           if (targetM >= 12) break;
-          const cleaned = cols[cOff].replace(/,/g, '').trim();
-          if (!cleaned) continue;
-          const num = parseFloat(cleaned);
-          if (Number.isFinite(num) && num >= 0 && num <= MAX_MW) {
-            next[targetH][targetM] = clampMw(num);
+          const rawCell = String(cols[cOff] ?? '').trim();
+          if (!rawCell) continue;
+          const parsed = parseStrictCellNumber(rawCell);
+          if (parsed !== null) {
+            next[targetH][targetM] = parsed;
             pastedCount++;
           } else {
             invalidCount++;
@@ -1804,27 +1994,180 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
     });
 
     if (pastedCount > 0) {
-      const skipNote = invalidCount > 0 ? ` (${invalidCount} out-of-range skipped)` : '';
-      setPasteFeedback(
-        `Pasted ${pastedCount} cell(s) starting at ${startH + 1}:${INTERVAL_HEADERS[startM]}${skipNote}`
+      const skipNote =
+        invalidCount > 0 ? ` (${invalidCount} skipped: numbers 0–${CELL_INPUT_MAX_MW} only)` : '';
+      showTemporaryFeedback(
+        `Pasted ${pastedCount} cell(s) starting at Hr ${startH + 1}:${INTERVAL_HEADERS[startM]}${skipNote}`,
+        3500
       );
-      onLog(`Pasted ${pastedCount} Excel MW value(s) into Option 4 grid`, 'success');
-      setTimeout(() => setPasteFeedback(''), 3500);
+      onLog(`Pasted ${pastedCount} Excel MW value(s) into Option 4 grid${skipNote}`, 'success');
     } else {
-      setPasteFeedback(`No valid MW values (0–${MAX_MW}) found in clipboard.`);
-      setTimeout(() => setPasteFeedback(''), 3000);
+      showTemporaryFeedback(
+        `No valid numbers (0–${CELL_INPUT_MAX_MW}) found in clipboard${invalidCount > 0 ? ` (${invalidCount} invalid skipped)` : ''}.`,
+        3500
+      );
     }
+  };
+
+  const applyPastedText = (rawText: string) => {
+    const rawLines = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+    while (rawLines.length > 0 && rawLines[rawLines.length - 1] === '') {
+      rawLines.pop();
+    }
+    if (rawLines.length === 0) return;
+    applyPastedMatrix(rawLines.map((line) => line.split('\t')));
+  };
+
+  const pasteFromSystemClipboard = async (
+    startHOverride?: number,
+    startMOverride?: number
+  ) => {
+    let plain = '';
+    let html = '';
+    try {
+      const desktopApi = typeof window !== 'undefined' ? window.desktopAPI : undefined;
+      if (desktopApi?.isDesktop && typeof desktopApi.readClipboard === 'function') {
+        const res = await desktopApi.readClipboard();
+        if (res && res.ok) {
+          plain = res.text || '';
+          html = res.html || '';
+        }
+      }
+    } catch {
+      // fall through to browser Clipboard API
+    }
+
+    if (!plain && !html && typeof navigator !== 'undefined' && navigator.clipboard) {
+      try {
+        if (typeof navigator.clipboard.readText === 'function') {
+          plain = await navigator.clipboard.readText();
+        }
+      } catch {
+        showTemporaryFeedback(
+          'Clipboard access blocked — click a cell and press Ctrl+V.',
+          3500
+        );
+        return;
+      }
+    }
+
+    const matrix = extractClipboardMatrixFromStrings(plain, html);
+    if (matrix.length === 0) {
+      showTemporaryFeedback('Clipboard is empty — copy numbers (0–20) from Excel first.', 3000);
+      return;
+    }
+    setTypingBuffer('');
+    setInlineEditing(null);
+    applyPastedMatrix(matrix, startHOverride, startMOverride);
+    gridContainerRef.current?.focus({ preventScroll: true });
+  };
+
+  const scheduleClipboardFallbackPaste = (
+    startHOverride?: number,
+    startMOverride?: number
+  ) => {
+    const triggerAt = Date.now();
+    window.setTimeout(() => {
+      if (lastDomPasteAtRef.current >= triggerAt) return;
+      void pasteFromSystemClipboard(startHOverride, startMOverride);
+    }, 60);
   };
 
   const handleGridPaste = (e: React.ClipboardEvent) => {
     if (inlineEditing) return;
-    const text = e.clipboardData.getData('text/plain');
-    if (text) {
+    lastDomPasteAtRef.current = Date.now();
+    const matrix = extractClipboardMatrix(e.clipboardData);
+    if (matrix.length > 0) {
       e.preventDefault();
+      e.stopPropagation();
       setTypingBuffer('');
-      applyPastedText(text);
+      applyPastedMatrix(matrix);
+    } else {
+      // DOM paste event fired with empty clipboardData; read directly via Electron/browser clipboard
+      e.preventDefault();
+      e.stopPropagation();
+      void pasteFromSystemClipboard();
     }
   };
+
+  const handleInlineCellPaste = (h: number, m: number, e: React.ClipboardEvent<HTMLInputElement>) => {
+    lastDomPasteAtRef.current = Date.now();
+    const matrix = extractClipboardMatrix(e.clipboardData);
+    e.preventDefault();
+    e.stopPropagation();
+    setTypingBuffer('');
+    setInlineEditing(null);
+    if (matrix.length > 0) {
+      applyPastedMatrix(matrix, h, m);
+      gridContainerRef.current?.focus({ preventScroll: true });
+    } else {
+      void pasteFromSystemClipboard(h, m);
+    }
+  };
+
+  const documentPasteHandlerRef = useRef<((e: ClipboardEvent) => void) | null>(null);
+  documentPasteHandlerRef.current = (e: ClipboardEvent) => {
+    if (e.defaultPrevented || inlineEditing) return;
+    if (showFirefoxSetup || showComplianceGraph || noticeDialog) return;
+    const active = document.activeElement as HTMLElement | null;
+    if (active) {
+      const tag = active.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || active.isContentEditable) {
+        return;
+      }
+      if (gridContainerRef.current && gridContainerRef.current.contains(active)) {
+        // Already handled by handleGridPaste on gridContainerRef
+        return;
+      }
+    }
+    lastDomPasteAtRef.current = Date.now();
+    const matrix = extractClipboardMatrix(e.clipboardData);
+    if (matrix.length > 0) {
+      e.preventDefault();
+      setTypingBuffer('');
+      applyPastedMatrix(matrix);
+      gridContainerRef.current?.focus({ preventScroll: true });
+    } else {
+      e.preventDefault();
+      void pasteFromSystemClipboard();
+    }
+  };
+
+  const documentKeydownPasteRef = useRef<((e: KeyboardEvent) => void) | null>(null);
+  documentKeydownPasteRef.current = (e: KeyboardEvent) => {
+    if (showFirefoxSetup || showComplianceGraph || noticeDialog) return;
+    const isPasteCombo =
+      ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') ||
+      (e.shiftKey && e.key === 'Insert');
+    if (!isPasteCombo) return;
+    const active = document.activeElement as HTMLElement | null;
+    if (active) {
+      const tag = active.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || active.isContentEditable) {
+        return;
+      }
+      if (gridContainerRef.current && gridContainerRef.current.contains(active)) {
+        // Already scheduled by handleGridKeyDown
+        return;
+      }
+    }
+    scheduleClipboardFallbackPaste();
+  };
+
+  useEffect(() => {
+    const pasteListener = (e: ClipboardEvent) => {
+      documentPasteHandlerRef.current?.(e);
+    };
+    const keyListener = (e: KeyboardEvent) => {
+      documentKeydownPasteRef.current?.(e);
+    };
+    document.addEventListener('paste', pasteListener);
+    document.addEventListener('keydown', keyListener);
+    return () => {
+      document.removeEventListener('paste', pasteListener);
+      document.removeEventListener('keydown', keyListener);
+    };
+  }, []);
 
   const handleGridCopy = (e: React.ClipboardEvent) => {
     if (inlineEditing) return;
@@ -3178,24 +3521,29 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                           {isInline ? (
                             <input
                               type="text"
+                              inputMode="decimal"
                               autoFocus
                               value={inlineEditing.text}
-                              onChange={(e) => setInlineEditing({ h, m, text: e.target.value })}
+                              onChange={(e) => {
+                                const nextVal = e.target.value;
+                                if (/^\d*\.?\d*$/.test(nextVal)) {
+                                  setInlineEditing({ h, m, text: nextVal });
+                                }
+                              }}
+                              onPaste={(e) => handleInlineCellPaste(h, m, e)}
                               onFocus={(e) => e.currentTarget.select()}
                               onBlur={() => {
-                                const num = parseFloat(inlineEditing.text);
-                                if (Number.isFinite(num)) {
-                                  applyValueToSelection(num);
-                                }
+                                commitInlineEdit(inlineEditing.text);
                                 setInlineEditing(null);
                               }}
                               onKeyDown={(e) => {
+                                if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') || (e.shiftKey && e.key === 'Insert')) {
+                                  scheduleClipboardFallbackPaste(h, m);
+                                  return;
+                                }
                                 if (e.key === 'Enter') {
                                   e.preventDefault();
-                                  const num = parseFloat(inlineEditing.text);
-                                  if (Number.isFinite(num)) {
-                                    applyValueToSelection(num);
-                                  }
+                                  commitInlineEdit(inlineEditing.text);
                                   setInlineEditing(null);
                                   gridContainerRef.current?.focus({ preventScroll: true });
                                 } else if (e.key === 'Escape') {
@@ -3976,12 +4324,18 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
               <span>Menu</span>
             </button>
 
-            {showToolsMenu && (
+            {showToolsMenu &&
+              createPortal(
               <div
-                className="absolute left-0 top-full z-40 mt-2 w-72 rounded-2xl border p-3 shadow-2xl space-y-2.5 animate-fade-in"
+                ref={toolsMenuDropdownRef}
+                className="fixed z-[999] w-72 overflow-y-auto rounded-2xl border p-3 shadow-2xl space-y-2.5"
                 style={{
+                  left: toolsMenuPos.left,
+                  top: toolsMenuPos.top,
+                  maxHeight: toolsMenuPos.maxHeight,
                   backgroundColor: 'var(--theme-card)',
                   borderColor: 'var(--theme-border)',
+                  color: 'var(--theme-text)',
                   boxShadow: '0 20px 30px -10px rgba(0, 0, 0, 0.7)',
                 }}
               >
@@ -4048,7 +4402,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
 
                   {showPanelViewMenu && (
                     <div
-                      className="space-y-2 rounded-xl border p-2 animate-fade-in"
+                      className="space-y-2 rounded-xl border p-2"
                       style={{
                         backgroundColor: 'var(--theme-input)',
                         borderColor: 'var(--theme-border)',
@@ -4195,7 +4549,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                         className="text-[10px] truncate"
                         style={{ color: mpiKeepAliveEnabled ? '#34D399' : 'var(--theme-sub)' }}
                       >
-                        {mpiKeepAliveEnabled ? 'ON · Silent every 90s' : 'OFF'}
+                        {mpiKeepAliveEnabled ? 'ON · Active every 60s' : 'OFF'}
                       </div>
                     </div>
                   </div>
@@ -4210,7 +4564,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                     title={
                       mpiKeepAliveEnabled
                         ? 'Turn OFF silent MPI Keep-Alive'
-                        : 'Turn ON silent MPI Keep-Alive (keeps open MPI tab active every 90s)'
+                        : 'Turn ON silent MPI Keep-Alive (runs in Firefox every 60s)'
                     }
                   >
                     <span
@@ -4321,7 +4675,8 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                     </div>
                   </button>
                 </div>
-              </div>
+              </div>,
+              document.body
             )}
           </div>
 
@@ -4523,32 +4878,45 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                   mpiKeepAliveEnabled &&
                   bridgeStatus.connected &&
                   !isExtVersionAtLeast(bridgeStatus.extensionVersion || '', MPI_KEEP_ALIVE_MIN_EXT_VERSION);
+                const needsLogin =
+                  mpiKeepAliveEnabled &&
+                  bridgeStatus.connected &&
+                  Boolean(bridgeStatus.lastKeepAlive?.loginRequired);
                 return (
                   <span
                     className={`inline-flex items-center gap-1.5 whitespace-nowrap ${
-                      extOutdated
+                      extOutdated || needsLogin
                         ? 'text-amber-600 dark:text-amber-400'
                         : mpiKeepAliveEnabled
                           ? 'text-emerald-600 dark:text-emerald-400'
                           : ''
                     }`}
-                    style={!mpiKeepAliveEnabled && !extOutdated ? { color: 'var(--theme-sub)' } : undefined}
+                    style={!mpiKeepAliveEnabled && !extOutdated && !needsLogin ? { color: 'var(--theme-sub)' } : undefined}
                     title={
                       extOutdated
                         ? `Run Menu → Firefox Setup to update to v${LATEST_FIREFOX_EXT_VERSION_STR} (paused to prevent certificate popup)`
-                        : 'Change MPI Keep-Alive inside Menu'
+                        : needsLogin
+                          ? 'MPI session requires login in Firefox — please sign in again'
+                          : 'Change MPI Keep-Alive inside Menu'
                     }
                   >
                     <span
                       className={`h-2 w-2 rounded-full shrink-0 ${
-                        extOutdated
+                        extOutdated || needsLogin
                           ? 'bg-amber-400'
                           : mpiKeepAliveEnabled
                             ? 'bg-emerald-400 shadow-[0_0_7px_rgba(52,211,153,0.85)]'
                             : 'bg-slate-400/70'
                       }`}
                     />
-                    Keep-Alive: {!mpiKeepAliveEnabled ? 'OFF' : extOutdated ? 'ON (Update Ext)' : 'ON'}
+                    Keep-Alive:{' '}
+                    {!mpiKeepAliveEnabled
+                      ? 'OFF'
+                      : extOutdated
+                        ? 'ON (Update Ext)'
+                        : needsLogin
+                          ? 'ON (Login MPI)'
+                          : 'ON'}
                   </span>
                 );
               })()}

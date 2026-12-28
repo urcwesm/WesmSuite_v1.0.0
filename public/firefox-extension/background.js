@@ -1,12 +1,13 @@
 /* global browser */
 'use strict';
 
-const EXTENSION_VERSION = '1.9.19';
+const EXTENSION_VERSION = '1.9.21';
 const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:47821';
 const MPI_TITLE_RE = /-\s*MPI\s*-/i;
 const MPI_URL_RE = /iemop\.ph/i;
 const UPLOAD_POPUP_RE = /Upload\s*(&|and)\s*Submit/i;
 const POLL_INTERVAL_MS = 1200;
+const DEFAULT_KEEP_ALIVE_INTERVAL_MS = 60000;
 
 let pollTimer = null;
 let isPolling = false;
@@ -16,6 +17,11 @@ let activeJobId = '';
 let jobStartedAt = 0;
 let isScrapingData = false;
 let scrapeStartedAt = 0;
+let keepAliveEnabledFromApp = false;
+let keepAliveIntervalMs = DEFAULT_KEEP_ALIVE_INTERVAL_MS;
+let lastKeepAliveRunAt = 0;
+let isKeepAliveRunning = false;
+let lastKeepAliveStatus = null;
 
 const state = {
   bridgeUrl: DEFAULT_BRIDGE_URL,
@@ -844,24 +850,15 @@ async function processScrapeJob(scrapeJob) {
     }
 
     if (scrapeJob.mode === 'keepalive') {
-      let pingRes = null;
-      for (const tab of mpiTabs) {
-        if (typeof tab.id !== 'number') continue;
-        const res = await sendToTab(tab.id, { type: 'URC_KEEP_ALIVE_PING' }, 8000);
-        if (res && res.ok) {
-          if (!pingRes || res.serverHit || res.method === 'refresh_btn' || res.method === 'same_origin_xhr') {
-            pingRes = res;
-          }
-          // Stop only once a tab actually hit the server (refresh_btn or same_origin_xhr)
-          if (res.serverHit || res.method === 'refresh_btn' || res.method === 'same_origin_xhr') break;
-        }
-      }
+      const kaRes = await runKeepAliveAcrossMpiTabs(mpiTabs);
       await reportScrapeResult({
         jobId: scrapeJob.jobId,
-        ok: Boolean(pingRes && pingRes.ok),
+        ok: kaRes.ok,
         mode: 'keepalive',
-        method: pingRes && typeof pingRes.method === 'string' ? pingRes.method : '',
-        capturedAt: new Date().toISOString(),
+        method: kaRes.method,
+        serverHit: kaRes.serverHit,
+        loginRequired: kaRes.loginRequired,
+        capturedAt: kaRes.at,
         browserTabs: [],
       });
       return;
@@ -1161,10 +1158,24 @@ async function pollBridgeOnce() {
       tabUrl: mpiTab && mpiTab.url ? mpiTab.url : '',
       busyUpload: isProcessingJob,
       activeJobId,
+      keepAliveStatus: lastKeepAliveStatus,
     });
 
     if (data && data.ok) {
       state.connected = true;
+      if (typeof data.keepAliveEnabled === 'boolean') {
+        const wasEnabled = keepAliveEnabledFromApp;
+        keepAliveEnabledFromApp = data.keepAliveEnabled;
+        if (typeof data.keepAliveIntervalMs === 'number' && data.keepAliveIntervalMs >= 30000) {
+          keepAliveIntervalMs = data.keepAliveIntervalMs;
+        }
+        if (!keepAliveEnabledFromApp) {
+          lastKeepAliveStatus = null;
+          lastKeepAliveRunAt = 0;
+        } else if (!wasEnabled) {
+          lastKeepAliveRunAt = 0;
+        }
+      }
       if (data.pendingJob && !isProcessingJob) {
         // Run job asynchronously so the 1.2s heartbeat never stalls while waiting on MPI tabs/dialogs
         void processPendingJob(data.pendingJob, mpiTab);
@@ -1173,14 +1184,79 @@ async function pollBridgeOnce() {
       if (data.pendingScrapeJob && !isScrapingData && !isProcessingJob && !data.pendingJob) {
         void processScrapeJob(data.pendingScrapeJob);
       }
+      // Autonomous extension-side Keep-Alive (keeps running even if Option 4 is minimized/unmounted/on Compliance Graph)
+      if (
+        keepAliveEnabledFromApp &&
+        state.mpiTabOpen &&
+        !isProcessingJob &&
+        !isScrapingData &&
+        !isKeepAliveRunning &&
+        !data.pendingJob &&
+        !data.pendingScrapeJob &&
+        Date.now() - lastKeepAliveRunAt >= keepAliveIntervalMs
+      ) {
+        void runAutonomousKeepAliveTick();
+      }
     } else {
       state.connected = false;
+      keepAliveEnabledFromApp = false;
     }
   } catch {
     state.connected = false;
+    keepAliveEnabledFromApp = false;
   } finally {
     updateBadge();
     isPolling = false;
+  }
+}
+
+async function runKeepAliveAcrossMpiTabs(existingTabs) {
+  const tabs = Array.isArray(existingTabs) ? existingTabs : await findAllMpiTabs();
+  let anyServerHit = false;
+  let anyOk = false;
+  let anyLoginRequired = false;
+  let bestMethod = '';
+  for (const tab of tabs) {
+    if (typeof tab.id !== 'number') continue;
+    try {
+      const res = await sendToTab(tab.id, { type: 'URC_KEEP_ALIVE_PING' }, 10000);
+      if (!res) continue;
+      if (res.loginRequired) anyLoginRequired = true;
+      if (res.serverHit) {
+        anyServerHit = true;
+        if (!bestMethod || res.method === 'xhr+refresh_btn' || (res.method && !bestMethod.includes('xhr'))) {
+          bestMethod = res.method || bestMethod;
+        }
+      }
+      if (res.ok) {
+        anyOk = true;
+        if (!bestMethod && res.method) bestMethod = res.method;
+      }
+    } catch {
+      // continue keeping remaining MPI tabs alive
+    }
+  }
+  const result = {
+    at: new Date().toISOString(),
+    ok: anyOk && (!anyLoginRequired || anyServerHit),
+    serverHit: anyServerHit,
+    loginRequired: !anyServerHit && anyLoginRequired,
+    method: bestMethod || (anyLoginRequired ? 'login_page' : ''),
+  };
+  lastKeepAliveStatus = result;
+  return result;
+}
+
+async function runAutonomousKeepAliveTick() {
+  if (isKeepAliveRunning || isProcessingJob || isScrapingData) return;
+  isKeepAliveRunning = true;
+  lastKeepAliveRunAt = Date.now();
+  try {
+    await runKeepAliveAcrossMpiTabs(null);
+  } catch {
+    // silent by design
+  } finally {
+    isKeepAliveRunning = false;
   }
 }
 
@@ -1299,7 +1375,7 @@ browser.runtime.onMessage.addListener((msg) => {
             ok: false,
             title: tab.title,
             url: tab.url || '',
-            error: 'Refresh this tab once to load v1.9.19.',
+            error: 'Refresh this tab once to load v1.9.21.',
           });
         }
       }
