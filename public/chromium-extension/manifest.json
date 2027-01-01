@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "URC-WESM Chrome & Edge MPI Bridge",
+  "version": "1.9.33",
+  "description": "Mouse-proof local bridge for Chrome and Edge that attaches Option 4 NMMS XML files, reads Compliance metrics, captures Screenshots, and keeps MPI active.",
+  "permissions": [
+    "tabs",
+    "storage",
+    "scripting",
+    "alarms"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "sw.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["browser-polyfill.js", "content.js"],
+      "run_at": "document_idle",
+      "all_frames": true,
+      "match_about_blank": true
+    }
+  ],
+  "action": {
+    "default_title": "URC-WESM MPI Bridge",
+    "default_popup": "popup.html"
+  }
+}

@@ -177,19 +177,6 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
                 </div>
               </div>
 
-              {latestRelease.body && (
-                <pre
-                  className="mt-3 whitespace-pre-wrap rounded-lg border p-3 font-sans text-xs leading-relaxed"
-                  style={{
-                    backgroundColor: 'var(--theme-input)',
-                    borderColor: 'var(--theme-border)',
-                    color: 'var(--theme-sub)',
-                  }}
-                >
-                  {latestRelease.body}
-                </pre>
-              )}
-
               {latestRelease.assets.length > 0 && (
                 <div className="mt-4">
                   <div className="mb-1.5 text-xs font-semibold" style={{ color: 'var(--theme-sub)' }}>

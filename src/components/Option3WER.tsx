@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CalendarCheck2,
   CheckCircle2,
+  ChevronDown,
   Download,
   Eraser,
   Eye,
@@ -71,7 +72,41 @@ interface Option3WERProps {
   onLog: (msg: string, level?: 'info' | 'success' | 'warn' | 'error') => void;
 }
 
-function buildWeekRows(startIso: string, prevRows?: WerDayRow[]): WerDayRow[] {
+const WER_LAST_DAYS_STORAGE_KEY = 'urc_wesm_opt3_last_days_v1';
+
+interface SavedWerDayValues {
+  unit1Mwh: string;
+  unit2Mwh: string;
+}
+
+function loadSavedWerDayValues(): SavedWerDayValues[] | null {
+  try {
+    const raw = localStorage.getItem(WER_LAST_DAYS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length !== 7) return null;
+    return parsed.map((item) => ({
+      unit1Mwh: typeof item?.unit1Mwh === 'string' ? item.unit1Mwh : String(item?.unit1Mwh ?? '0'),
+      unit2Mwh: typeof item?.unit2Mwh === 'string' ? item.unit2Mwh : String(item?.unit2Mwh ?? '0'),
+    }));
+  } catch {
+    return null;
+  }
+}
+
+function saveWerDayValues(rows: WerDayRow[]): void {
+  try {
+    const payload: SavedWerDayValues[] = rows.slice(0, 7).map((r) => ({
+      unit1Mwh: r.unit1Mwh,
+      unit2Mwh: r.unit2Mwh,
+    }));
+    localStorage.setItem(WER_LAST_DAYS_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function buildWeekRows(startIso: string, prevRows?: Pick<WerDayRow, 'unit1Mwh' | 'unit2Mwh'>[]): WerDayRow[] {
   const rows: WerDayRow[] = [];
   for (let i = 0; i < 7; i++) {
     const iso = addDaysIso(startIso, i);
@@ -103,9 +138,12 @@ export const Option3WER: React.FC<Option3WERProps> = ({
     return prof.modules.find((m) => m.id === 'wer')?.icon || FileSpreadsheet;
   }, [layoutId]);
   const initialStart = getNextTuesdayIso();
+  const [savedInitialDays] = useState<SavedWerDayValues[] | null>(() => loadSavedWerDayValues());
   const [startDate, setStartDate] = useState<string>(initialStart);
   const [weekNo, setWeekNo] = useState<string>(String(computeWerWeekNumber(initialStart)));
-  const [rows, setRows] = useState<WerDayRow[]>(() => buildWeekRows(initialStart));
+  const [rows, setRows] = useState<WerDayRow[]>(() =>
+    buildWeekRows(initialStart, savedInitialDays || undefined)
+  );
   const [scannedEvents, setScannedEvents] = useState<ScannedSerEvent[]>([]);
   const [warningMsg, setWarningMsg] = useState<string>('');
   const [statusMsg, setStatusMsg] = useState<string>('');
@@ -118,6 +156,7 @@ export const Option3WER: React.FC<Option3WERProps> = ({
   const [showPdfPrompt, setShowPdfPrompt] = useState<boolean>(false);
   const [showSigModal, setShowSigModal] = useState<boolean>(false);
   const [showEmailModal, setShowEmailModal] = useState<boolean>(false);
+  const [showGeneratedList, setShowGeneratedList] = useState<boolean>(true);
   const [scanningSer, setScanningSer] = useState<boolean>(false);
   const [extractingSb, setExtractingSb] = useState<boolean>(false);
   const [scannedFolderLabel, setScannedFolderLabel] = useState<string>(settings.serScanDirectory || '');
@@ -170,14 +209,13 @@ export const Option3WER: React.FC<Option3WERProps> = ({
         return false;
       }
 
-      setRows(
-        buildWeekRows(targetIso).map((r) => {
-          const hit = res.dayMap[r.isoDate];
-          return hit
-            ? { ...r, unit1Mwh: String(hit.v1), unit2Mwh: String(hit.v2) }
-            : { ...r, unit1Mwh: '0', unit2Mwh: '0' };
-        })
-      );
+      const nextRows = buildWeekRows(targetIso).map((r) => {
+        const hit = res.dayMap[r.isoDate];
+        return hit
+          ? { ...r, unit1Mwh: String(hit.v1), unit2Mwh: String(hit.v2) }
+          : { ...r, unit1Mwh: '0', unit2Mwh: '0' };
+      });
+      setRows(nextRows);
 
       if (res.incompleteDates.length > 0 || res.missingDates.length > 0) {
         const parts: string[] = ['Incomplete data detected for the selected week:'];
@@ -345,10 +383,9 @@ export const Option3WER: React.FC<Option3WERProps> = ({
     if (didAutoRestoreRef.current) return;
     didAutoRestoreRef.current = true;
     void (async () => {
-      await restoreRememberedSb(startDate, true);
       await restoreRememberedSer(startDate, false);
     })();
-  }, [restoreRememberedSb, restoreRememberedSer, startDate]);
+  }, [restoreRememberedSer, startDate]);
 
   const applyStartDate = (newIso: string) => {
     setStartDate(newIso);
@@ -357,7 +394,6 @@ export const Option3WER: React.FC<Option3WERProps> = ({
     if (newIso !== startDate) {
       setScannedEvents([]);
       setStatusMsg('');
-      void restoreRememberedSb(newIso, true);
       void restoreRememberedSer(newIso, false);
     }
   };
@@ -386,13 +422,19 @@ export const Option3WER: React.FC<Option3WERProps> = ({
   };
 
   const handleRowChange = (idx: number, field: 'unit1Mwh' | 'unit2Mwh', val: string) => {
-    setRows((prev) =>
-      prev.map((r, i) => (i === idx ? { ...r, [field]: val } : r))
-    );
+    setRows((prev) => {
+      const next = prev.map((r, i) => (i === idx ? { ...r, [field]: val } : r));
+      saveWerDayValues(next);
+      return next;
+    });
   };
 
   const handleClearValues = () => {
-    setRows((prev) => prev.map((r) => ({ ...r, unit1Mwh: '0', unit2Mwh: '0' })));
+    setRows((prev) => {
+      const next = prev.map((r) => ({ ...r, unit1Mwh: '0', unit2Mwh: '0' }));
+      saveWerDayValues(next);
+      return next;
+    });
     onLog('Cleared 7-day generation values in WER', 'info');
   };
 
@@ -823,6 +865,7 @@ export const Option3WER: React.FC<Option3WERProps> = ({
         fileName: exportRes.savedFileNames[idx] || f.fileName,
       }));
       setGeneratedFiles(finalFiles);
+      setShowGeneratedList(true);
 
       for (const f of finalFiles) {
         onRecordGenerated({
@@ -1212,6 +1255,53 @@ export const Option3WER: React.FC<Option3WERProps> = ({
     </div>
   );
 
+  const hasLeftSidebarPanel =
+    optStyle.shell === 'left-sidebar' ||
+    optStyle.shell === 'plant-asymmetric' ||
+    optStyle.shell === 'floating-glass';
+
+  const generatedFilesLeftPanel = generatedFiles.length > 0 && (
+    <div className="space-y-1.5 animate-fade-in">
+      <button
+        type="button"
+        onClick={() => setShowGeneratedList((prev) => !prev)}
+        aria-expanded={showGeneratedList}
+        className={`${optStyle.btnClass} flex w-full items-center justify-between gap-2 border px-2.5 py-1.5 text-left text-[11px] font-bold`}
+        style={{
+          backgroundColor: 'var(--theme-input)',
+          borderColor,
+          color: 'var(--theme-text)',
+        }}
+      >
+        <span className="truncate">Generated Files ({generatedFiles.length})</span>
+        <ChevronDown
+          className={`h-3.5 w-3.5 shrink-0 transition-transform ${
+            showGeneratedList ? 'rotate-180' : ''
+          }`}
+          style={{ color: 'var(--theme-sub)' }}
+        />
+      </button>
+
+      {showGeneratedList && (
+        <ul
+          className="divide-y rounded-lg border overflow-hidden"
+          style={{ borderColor, backgroundColor: 'var(--theme-panel)' }}
+        >
+          {generatedFiles.map((file) => (
+            <li
+              key={file.fileName}
+              className="px-2.5 py-1.5 text-[10px] leading-snug break-all"
+              style={{ color: 'var(--theme-text)' }}
+              title={file.fileName}
+            >
+              {file.fileName}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+
   return (
     <OptionShell
       layoutId={layoutId}
@@ -1222,6 +1312,7 @@ export const Option3WER: React.FC<Option3WERProps> = ({
       windowControls={windowControls}
       onBack={onBack}
       asideMeta={asideMeta}
+      asideContent={hasLeftSidebarPanel && generatedFiles.length > 0 ? generatedFilesLeftPanel : undefined}
     >
       {optStyle.isSplit ? (
         <div className="space-y-4">
@@ -1265,7 +1356,7 @@ export const Option3WER: React.FC<Option3WERProps> = ({
         </div>
       )}
 
-      {generatedFiles.some((f) => f.fileType === 'pdf') && (
+      {!hasLeftSidebarPanel && generatedFiles.some((f) => f.fileType === 'pdf') && (
         <div
           className={`${optStyle.cardClass} animate-fade-in`}
           style={{ backgroundColor: cardBg, borderColor }}

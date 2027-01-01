@@ -39,14 +39,36 @@ export interface SerFormData {
   startDate: string; // YYYY-MM-DD
   startHour: number;
   startMinute: number;
-  endDate: string; // YYYY-MM-DD
-  endHour: number;
-  endMinute: number;
+  endDate: string; // YYYY-MM-DD or '' when left blank (Pre-Final)
+  endHour: number | null;
+  endMinute: number | null;
+  stage?: 'prefinal' | 'final';
+  includeResumptionInInitial?: boolean;
   summary: string;
   sigDataUrl: string;
   sigFileName: string;
   sigPos: SigPosition;
   sigPos2?: SigPosition;
+}
+
+export interface SerSavedDraft {
+  id: string;
+  stage: 'prefinal' | 'final';
+  unitSelection: SerFormData['unitSelection'];
+  causeCode: string;
+  eventType: string;
+  startDate: string;
+  startHour: number;
+  startMinute: number;
+  endDate: string;
+  endHour: number | null;
+  endMinute: number | null;
+  includeResumptionInInitial?: boolean;
+  summary: string;
+  createdAt: string;
+  updatedAt: string;
+  lastGeneratedFiles?: string[];
+  savedFolderDisplay?: string;
 }
 
 export interface ScannedSerEvent {
@@ -154,7 +176,7 @@ export interface SessionLogEntry {
 export interface UpdateProgressState {
   active: boolean;
   tagName: string;
-  stage: 'starting' | 'downloading' | 'verifying' | 'installing' | 'error';
+  stage: 'starting' | 'downloading' | 'verifying' | 'ready' | 'installing' | 'error';
   percent: number;
   downloadedBytes: number;
   totalBytes: number;

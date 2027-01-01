@@ -1,8 +1,8 @@
 {
   "name": "urc-wesm-suite-desktop",
   "productName": "URC-WESM Suite",
-  "version": "1.0.8",
-  "description": "URC-WESM Suite v1.0.8 Standalone Desktop Application",
+  "version": "1.0.10",
+  "description": "URC-WESM Suite v1.0.10 Standalone Desktop Application",
   "main": "main.cjs",
   "author": "URC KBFPP WESM Operations",
   "scripts": {
@@ -15,7 +15,7 @@
     "resedit": "^3.1.1"
   },
   "build": {
-    "appId": "com.urc.wesm.suite.v100",
+    "appId": "com.urc.wesm.suite.v1010",
     "productName": "URC-WESM Suite",
     "icon": "icon.ico",
     "afterPack": "./afterPack.cjs",
@@ -27,6 +27,10 @@
       "output": "dist-exe"
     },
     "asar": true,
+    "asarUnpack": [
+      "icon.ico",
+      "icon.png"
+    ],
     "files": [
       "main.cjs",
       "preload.cjs",
@@ -51,7 +55,7 @@
     },
     "portable": {
       "artifactName": "URC-WESM-Suite.exe",
-      "unpackDirName": "URC-WESM-Suite-v1.0.8"
+      "unpackDirName": "URC-WESM-Suite-v1.0.10"
     }
   }
 }

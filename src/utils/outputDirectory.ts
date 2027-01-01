@@ -262,7 +262,7 @@ async function blobToBase64(blob: Blob): Promise<string> {
 
 /**
  * Writes generated report blobs directly into the configured Output Folder's module subfolder
- * (e.g. "<OutputFolder>/Generated Significant Report/12172026_Unit 1/<file>").
+ * (e.g. "<OutputFolder>/Generated Significant Report/12172026/unit1/<file>").
  * When a duplicate file exists, asks to create a separate renamed folder or overwrite the existing folder.
  * In desktop (.exe) mode, writes straight to disk using the exact path set in Settings.
  * In web mode, uses the linked FileSystemDirectoryHandle or falls back to browser downloads.

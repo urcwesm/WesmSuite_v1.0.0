@@ -120,9 +120,17 @@ export const DuplicateFileModal: React.FC<DuplicateFileModalProps> = ({
         </div>
 
         <div
-          className="flex shrink-0 items-center justify-end gap-2.5 border-t px-5 py-3"
+          className="flex shrink-0 flex-wrap items-center justify-end gap-2.5 border-t px-5 py-3"
           style={{ borderColor: 'var(--theme-border)', backgroundColor: 'var(--theme-panel)' }}
         >
+          <button
+            type="button"
+            onClick={() => onResolve({ action: 'cancel' })}
+            className="btn-3d inline-flex items-center gap-1.5 rounded-xl border px-4 py-2 text-xs font-bold hover:bg-white/10"
+            style={{ backgroundColor: 'var(--theme-input)', borderColor: 'var(--theme-border)', color: 'var(--theme-text)' }}
+          >
+            Cancel
+          </button>
           <button
             type="button"
             onClick={() => onResolve({ action: 'overwrite' })}

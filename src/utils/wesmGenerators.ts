@@ -321,12 +321,23 @@ export async function generateSerPackage(
   const units = getUnitSpecs(data.unitSelection);
   const startDt = parseLocalIsoDate(data.startDate);
   startDt.setHours(data.startHour, data.startMinute, 0, 0);
-  const endDt = parseLocalIsoDate(data.endDate);
-  endDt.setHours(data.endHour, data.endMinute, 0, 0);
+
+  const isPreFinal =
+    !data.endDate.trim() ||
+    data.endHour === null ||
+    data.endMinute === null ||
+    data.stage === 'prefinal';
+
+  let endDt: Date | null = null;
+  if (!isPreFinal && data.endHour !== null && data.endMinute !== null) {
+    endDt = parseLocalIsoDate(data.endDate);
+    endDt.setHours(data.endHour, data.endMinute, 0, 0);
+  }
 
   const fDS = formatMmDdYyyyCompact(startDt);
 
-  const cleanSig = data.sigDataUrl ? await makeTransparentSignature(data.sigDataUrl) : '';
+  const cleanSig =
+    !isPreFinal && data.sigDataUrl ? await makeTransparentSignature(data.sigDataUrl) : '';
   const outputs: GeneratedFilePayload[] = [];
 
   for (const u of units) {
@@ -343,25 +354,30 @@ export async function generateSerPackage(
     outputs.push(
       bytesToXlsxPayload(serBytes, `Significant Event Report_${fDS}_${u.uLbl}.xlsx`)
     );
-    outputs.push(
-      bytesToXlsxPayload(resumptionBytes, `Significant Event Report_Resumption _${fDS}_${u.uLbl}.xlsx`)
-    );
 
-    const annexPdfReady = await prepareSerExcelForPdf({ annexBytes });
-    const pdfFileName = `Annex C-2 Significant Event Report_${fDS}_${u.uLbl}.pdf`;
-    const unitSigPos = u.uNum === '1' ? data.sigPos : (data.sigPos2 ?? data.sigPos);
-    const cleanPdf = await exportExcelBytesToCleanPdf(annexPdfReady, pdfFileName, 'ser');
-    const finalPdfBytes = cleanSig
-      ? await stampSignatureOnPdfBytes({
-          pdfBytes: cleanPdf.pdfBytes,
-          mode: 'ser',
-          cleanSigDataUrl: cleanSig,
-          sigPos: unitSigPos,
-          fallbackAnchors: cleanPdf.fallbackAnchors,
-        })
-      : cleanPdf.pdfBytes;
+    if (resumptionBytes) {
+      outputs.push(
+        bytesToXlsxPayload(resumptionBytes, `Significant Event Report_Resumption _${fDS}_${u.uLbl}.xlsx`)
+      );
+    }
 
-    outputs.push(bytesToPdfPayload(finalPdfBytes, pdfFileName));
+    if (!isPreFinal) {
+      const annexPdfReady = await prepareSerExcelForPdf({ annexBytes });
+      const pdfFileName = `Annex C-2 Significant Event Report_${fDS}_${u.uLbl}.pdf`;
+      const unitSigPos = u.uNum === '1' ? data.sigPos : (data.sigPos2 ?? data.sigPos);
+      const cleanPdf = await exportExcelBytesToCleanPdf(annexPdfReady, pdfFileName, 'ser');
+      const finalPdfBytes = cleanSig
+        ? await stampSignatureOnPdfBytes({
+            pdfBytes: cleanPdf.pdfBytes,
+            mode: 'ser',
+            cleanSigDataUrl: cleanSig,
+            sigPos: unitSigPos,
+            fallbackAnchors: cleanPdf.fallbackAnchors,
+          })
+        : cleanPdf.pdfBytes;
+
+      outputs.push(bytesToPdfPayload(finalPdfBytes, pdfFileName));
+    }
   }
 
   return outputs;

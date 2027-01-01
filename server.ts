@@ -275,13 +275,40 @@ async function createApp(options: StartServerOptions = {}) {
     res.json({ ok: true, desktop: isDesktop });
   });
 
-  // Mouse-proof Firefox MPI Bridge (in-memory state, loopback/moz-extension CORS only)
-  const mpiBridgeState: {
+  type MpiBrowserKind = 'firefox' | 'chrome' | 'edge';
+  type MpiBrowserSlot = {
     lastHeartbeatAt: number;
     mpiTabOpen: boolean;
     tabTitle: string;
     tabUrl: string;
     extensionVersion: string;
+    lastKeepAlive: {
+      at: string;
+      ok: boolean;
+      method: string;
+      serverHit: boolean;
+      loginRequired: boolean;
+    } | null;
+  };
+  const createEmptyBrowserSlot = (): MpiBrowserSlot => ({
+    lastHeartbeatAt: 0,
+    mpiTabOpen: false,
+    tabTitle: '',
+    tabUrl: '',
+    extensionVersion: '',
+    lastKeepAlive: null,
+  });
+  const normalizeBrowserKind = (raw: unknown): MpiBrowserKind | '' => {
+    const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+    return s === 'chrome' || s === 'edge' || s === 'firefox' ? s : '';
+  };
+  const browserDisplayName = (b: MpiBrowserKind): string =>
+    b === 'chrome' ? 'Chrome' : b === 'edge' ? 'Edge' : 'Firefox';
+
+  // Mouse-proof Browser MPI Bridge (in-memory state, per-browser isolated slots)
+  const mpiBridgeState: {
+    selectedBrowser: MpiBrowserKind;
+    browsers: Record<MpiBrowserKind, MpiBrowserSlot>;
     pendingJob: {
       jobId: string;
       fileName: string;
@@ -318,26 +345,19 @@ async function createApp(options: StartServerOptions = {}) {
     scrapeResults: Map<string, any>;
     latestScrapeData: any | null;
     keepAliveEnabled: boolean;
-    lastKeepAlive: {
-      at: string;
-      ok: boolean;
-      method: string;
-      serverHit: boolean;
-      loginRequired: boolean;
-    } | null;
   } = {
-    lastHeartbeatAt: 0,
-    mpiTabOpen: false,
-    tabTitle: '',
-    tabUrl: '',
-    extensionVersion: '',
+    selectedBrowser: 'firefox',
+    browsers: {
+      firefox: createEmptyBrowserSlot(),
+      chrome: createEmptyBrowserSlot(),
+      edge: createEmptyBrowserSlot(),
+    },
     pendingJob: null,
     results: new Map(),
     pendingScrapeJob: null,
     scrapeResults: new Map(),
     latestScrapeData: null,
     keepAliveEnabled: false,
-    lastKeepAlive: null,
   };
 
   const applyBridgeCors = (req: Request, res: Response) => {
@@ -345,6 +365,8 @@ async function createApp(options: StartServerOptions = {}) {
     if (
       origin &&
       (origin.startsWith('moz-extension://') ||
+        origin.startsWith('chrome-extension://') ||
+        origin.startsWith('edge-extension://') ||
         /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin))
     ) {
       res.setHeader('Access-Control-Allow-Origin', origin);
@@ -364,17 +386,18 @@ async function createApp(options: StartServerOptions = {}) {
   app.post('/api/mpi-bridge/heartbeat', (req: Request, res: Response) => {
     applyBridgeCors(req, res);
     const now = Date.now();
-    mpiBridgeState.lastHeartbeatAt = now;
-    mpiBridgeState.mpiTabOpen = Boolean(req.body?.mpiTabOpen);
-    mpiBridgeState.tabTitle =
-      typeof req.body?.tabTitle === 'string' ? req.body.tabTitle.slice(0, 300) : '';
-    mpiBridgeState.tabUrl =
-      typeof req.body?.tabUrl === 'string' ? req.body.tabUrl.slice(0, 500) : '';
-    mpiBridgeState.extensionVersion =
+    const browserKind: MpiBrowserKind = normalizeBrowserKind(req.body?.browserKind) || 'firefox';
+    const slot = mpiBridgeState.browsers[browserKind];
+    slot.lastHeartbeatAt = now;
+    slot.mpiTabOpen = Boolean(req.body?.mpiTabOpen);
+    slot.tabTitle = typeof req.body?.tabTitle === 'string' ? req.body.tabTitle.slice(0, 300) : '';
+    slot.tabUrl = typeof req.body?.tabUrl === 'string' ? req.body.tabUrl.slice(0, 500) : '';
+    slot.extensionVersion =
       typeof req.body?.version === 'string' ? req.body.version.slice(0, 32) : '';
+
     const kaStatus = req.body?.keepAliveStatus;
     if (kaStatus && typeof kaStatus === 'object' && typeof kaStatus.at === 'string') {
-      mpiBridgeState.lastKeepAlive = {
+      slot.lastKeepAlive = {
         at: kaStatus.at.slice(0, 40),
         ok: Boolean(kaStatus.ok),
         method: typeof kaStatus.method === 'string' ? kaStatus.method.slice(0, 40) : '',
@@ -382,12 +405,14 @@ async function createApp(options: StartServerOptions = {}) {
         loginRequired: Boolean(kaStatus.loginRequired),
       };
     }
+
+    const isSelectedBrowser = browserKind === mpiBridgeState.selectedBrowser;
     const extBusyUpload = Boolean(req.body?.busyUpload);
     const extActiveJobId =
       typeof req.body?.activeJobId === 'string' ? req.body.activeJobId.trim() : '';
 
     let jobToSend = null;
-    if (mpiBridgeState.pendingJob) {
+    if (isSelectedBrowser && mpiBridgeState.pendingJob) {
       const age = now - mpiBridgeState.pendingJob.createdAt;
       if (age > 45000) {
         mpiBridgeState.pendingJob = null;
@@ -408,7 +433,12 @@ async function createApp(options: StartServerOptions = {}) {
 
     let scrapeJobToSend = null;
     // Never dispatch background scrape/keepalive jobs while an XML upload is queued or actively running
-    if (mpiBridgeState.pendingScrapeJob && !mpiBridgeState.pendingJob && !extBusyUpload) {
+    if (
+      isSelectedBrowser &&
+      mpiBridgeState.pendingScrapeJob &&
+      !mpiBridgeState.pendingJob &&
+      !extBusyUpload
+    ) {
       const age = now - mpiBridgeState.pendingScrapeJob.createdAt;
       if (age > 25000) {
         mpiBridgeState.pendingScrapeJob = null;
@@ -433,55 +463,74 @@ async function createApp(options: StartServerOptions = {}) {
       ok: true,
       pendingJob: jobToSend,
       pendingScrapeJob: scrapeJobToSend,
-      keepAliveEnabled: mpiBridgeState.keepAliveEnabled,
-      keepAliveIntervalMs: 60000,
+      keepAliveEnabled: isSelectedBrowser ? mpiBridgeState.keepAliveEnabled : false,
+      keepAliveIntervalMs: 300000,
     });
+  });
+
+  app.post('/api/mpi-bridge/selected-browser', (req: Request, res: Response) => {
+    applyBridgeCors(req, res);
+    const next = normalizeBrowserKind(req.body?.browser);
+    if (next && next !== mpiBridgeState.selectedBrowser) {
+      mpiBridgeState.selectedBrowser = next;
+      // Clear any stale undispatched jobs queued for the previous browser
+      mpiBridgeState.pendingJob = null;
+      mpiBridgeState.pendingScrapeJob = null;
+    }
+    res.json({ ok: true, selectedBrowser: mpiBridgeState.selectedBrowser });
   });
 
   app.post('/api/mpi-bridge/keepalive-config', (req: Request, res: Response) => {
     applyBridgeCors(req, res);
     mpiBridgeState.keepAliveEnabled = Boolean(req.body?.enabled);
     if (!mpiBridgeState.keepAliveEnabled) {
-      mpiBridgeState.lastKeepAlive = null;
+      mpiBridgeState.browsers.firefox.lastKeepAlive = null;
+      mpiBridgeState.browsers.chrome.lastKeepAlive = null;
+      mpiBridgeState.browsers.edge.lastKeepAlive = null;
     }
     res.json({ ok: true, keepAliveEnabled: mpiBridgeState.keepAliveEnabled });
   });
 
   app.get('/api/mpi-bridge/status', (req: Request, res: Response) => {
     applyBridgeCors(req, res);
-    const connected = Date.now() - mpiBridgeState.lastHeartbeatAt < MPI_CONNECTED_TIMEOUT_MS;
+    const requested = normalizeBrowserKind(req.query?.browser) || mpiBridgeState.selectedBrowser;
+    const slot = mpiBridgeState.browsers[requested];
+    const connected = Date.now() - slot.lastHeartbeatAt < MPI_CONNECTED_TIMEOUT_MS;
     res.json({
       ok: true,
+      selectedBrowser: mpiBridgeState.selectedBrowser,
       connected,
-      mpiTabOpen: connected && mpiBridgeState.mpiTabOpen,
-      tabTitle: connected ? mpiBridgeState.tabTitle : '',
-      extensionVersion: connected ? mpiBridgeState.extensionVersion : '',
+      mpiTabOpen: connected && slot.mpiTabOpen,
+      tabTitle: connected ? slot.tabTitle : '',
+      extensionVersion: connected ? slot.extensionVersion : '',
+      connectedBrowser: connected ? requested : '',
       bridgePort: MPI_BRIDGE_PORT,
       keepAliveEnabled: mpiBridgeState.keepAliveEnabled,
-      lastKeepAlive: connected ? mpiBridgeState.lastKeepAlive : null,
+      lastKeepAlive: connected ? slot.lastKeepAlive : null,
     });
   });
 
   app.post('/api/mpi-bridge/enqueue', (req: Request, res: Response) => {
     applyBridgeCors(req, res);
-    const connected = Date.now() - mpiBridgeState.lastHeartbeatAt < MPI_CONNECTED_TIMEOUT_MS;
+    const activeBrowser = mpiBridgeState.selectedBrowser;
+    const activeName = browserDisplayName(activeBrowser);
+    const slot = mpiBridgeState.browsers[activeBrowser];
+    const connected = Date.now() - slot.lastHeartbeatAt < MPI_CONNECTED_TIMEOUT_MS;
     if (!connected) {
       res.status(409).json({
         ok: false,
         code: 'EXTENSION_NOT_CONNECTED',
-        title: 'Firefox Extension Not Connected',
-        message:
-          'The URC-WESM Firefox MPI Bridge extension is not connected. Click "Firefox Setup" to install or reload it in Firefox.',
+        title: `${activeName} Extension Not Connected`,
+        message: `The URC-WESM ${activeName} MPI Bridge extension is not connected. Open Menu → ${activeName} Setup to connect it.`,
       });
       return;
     }
-    if (!mpiBridgeState.mpiTabOpen) {
+    if (!slot.mpiTabOpen) {
       res.status(409).json({
         ok: false,
         code: 'MPI_NOT_OPEN',
         title: 'MPI Window Not Found',
-        message:
-          'No open Firefox window with - MPI - in the title was found. Please open it in Firefox first.',
+        message: `No open ${activeName} window with - MPI - in the title was found. Please open it in ${activeName} first.`,
       });
       return;
     }
@@ -560,12 +609,15 @@ async function createApp(options: StartServerOptions = {}) {
 
   app.post('/api/mpi-bridge/scrape-enqueue', (req: Request, res: Response) => {
     applyBridgeCors(req, res);
-    const connected = Date.now() - mpiBridgeState.lastHeartbeatAt < MPI_CONNECTED_TIMEOUT_MS;
+    const activeBrowser = mpiBridgeState.selectedBrowser;
+    const activeName = browserDisplayName(activeBrowser);
+    const slot = mpiBridgeState.browsers[activeBrowser];
+    const connected = Date.now() - slot.lastHeartbeatAt < MPI_CONNECTED_TIMEOUT_MS;
     if (!connected) {
       res.status(409).json({
         ok: false,
         code: 'EXTENSION_NOT_CONNECTED',
-        message: 'Firefox MPI Bridge extension is not connected.',
+        message: `${activeName} MPI Bridge extension is not connected.`,
       });
       return;
     }
@@ -585,8 +637,8 @@ async function createApp(options: StartServerOptions = {}) {
             ? 'prepare_nomination_view'
             : 'full';
     if (mode === 'keepalive' || mode === 'prepare_nomination_view') {
-      const vm = String(mpiBridgeState.extensionVersion || '').match(/^(\d+)\.(\d+)\.(\d+)/);
-      const minPatch = mode === 'prepare_nomination_view' ? 16 : 14;
+      const vm = String(slot.extensionVersion || '').match(/^(\d+)\.(\d+)\.(\d+)/);
+      const minPatch = mode === 'prepare_nomination_view' ? 33 : 14;
       const extOk =
         Boolean(vm) &&
         (Number(vm![1]) > 1 ||
@@ -598,8 +650,8 @@ async function createApp(options: StartServerOptions = {}) {
           code: 'EXTENSION_OUTDATED',
           message:
             mode === 'prepare_nomination_view'
-              ? 'Update Firefox MPI Bridge extension to v1.9.16+ before capturing MPI Bid/Offer Nominations.'
-              : 'Update Firefox MPI Bridge extension to v1.9.14+ before using Keep-Alive.',
+              ? `Update ${activeName} MPI Bridge extension to v1.9.33+ before capturing MPI Bid/Offer Nominations.`
+              : `Update ${activeName} MPI Bridge extension to v1.9.14+ before using Keep-Alive.`,
         });
         return;
       }
@@ -683,7 +735,7 @@ async function createApp(options: StartServerOptions = {}) {
             : req.body?.mode === 'prepare_nomination_view'
               ? 'prepare_nomination_view'
               : 'full',
-      message: typeof req.body?.message === 'string' ? req.body.message.slice(0, 400) : '',
+      message: typeof req.body?.message === 'string' ? req.body.message.slice(0, 800) : '',
       capturedAt: typeof req.body?.capturedAt === 'string' ? req.body.capturedAt : new Date().toISOString(),
       loginRequired: Boolean(req.body?.loginRequired),
       windowBounds,
@@ -693,7 +745,7 @@ async function createApp(options: StartServerOptions = {}) {
       complianceColumns: req.body?.complianceColumns || null,
       complianceAvailable: Boolean(req.body?.complianceAvailable),
       isComplianceSelected: Boolean(req.body?.isComplianceSelected),
-      method: typeof req.body?.method === 'string' ? req.body.method.slice(0, 40) : '',
+      method: typeof req.body?.method === 'string' ? req.body.method.slice(0, 120) : '',
       switchDebug,
       sourceTabTitle:
         typeof req.body?.sourceTabTitle === 'string' ? req.body.sourceTabTitle.slice(0, 200) : '',
@@ -703,6 +755,14 @@ async function createApp(options: StartServerOptions = {}) {
         typeof req.body?.activePortalTab === 'string' ? req.body.activePortalTab.slice(0, 80) : '',
       appliedDate:
         typeof req.body?.appliedDate === 'string' ? req.body.appliedDate.slice(0, 40) : '',
+      actualDate:
+        typeof req.body?.actualDate === 'string' ? req.body.actualDate.slice(0, 60) : '',
+      dateMatched: typeof req.body?.dateMatched === 'boolean' ? req.body.dateMatched : undefined,
+      switchedBidOffer: Boolean(req.body?.switchedBidOffer),
+      switchedNomination: Boolean(req.body?.switchedNomination),
+      nominationFound: Boolean(req.body?.nominationFound),
+      nominationSelected: Boolean(req.body?.nominationSelected),
+      errorCode: typeof req.body?.errorCode === 'string' ? req.body.errorCode.slice(0, 40) : '',
       appliedMarketEndTime:
         typeof req.body?.appliedMarketEndTime === 'string'
           ? req.body.appliedMarketEndTime.slice(0, 40)
@@ -710,15 +770,21 @@ async function createApp(options: StartServerOptions = {}) {
       browserTabs: Array.isArray(req.body?.browserTabs) ? req.body.browserTabs.slice(0, 10) : [],
     };
     mpiBridgeState.scrapeResults.set(jobId, payload);
+    const resultBrowser: MpiBrowserKind =
+      normalizeBrowserKind(req.body?.browserKind) || mpiBridgeState.selectedBrowser;
     if (payload.mode === 'keepalive') {
-      mpiBridgeState.lastKeepAlive = {
+      mpiBridgeState.browsers[resultBrowser].lastKeepAlive = {
         at: payload.capturedAt,
         ok: payload.ok,
         method: payload.method,
         serverHit: Boolean(req.body?.serverHit),
         loginRequired: payload.loginRequired,
       };
-    } else if (payload.ok && payload.mode !== 'prepare_nomination_view') {
+    } else if (
+      payload.ok &&
+      payload.mode !== 'prepare_nomination_view' &&
+      resultBrowser === mpiBridgeState.selectedBrowser
+    ) {
       mpiBridgeState.latestScrapeData = payload;
     }
     if (mpiBridgeState.scrapeResults.size > 15) {
@@ -780,6 +846,48 @@ async function createApp(options: StartServerOptions = {}) {
       res.send(zipBuf);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to package Firefox extension.';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.get('/api/download-chromium-extension', async (_req: Request, res: Response) => {
+    try {
+      const candidateDirs = [
+        ...(options.distDir ? [path.join(options.distDir, 'chromium-extension')] : []),
+        path.resolve(process.cwd(), 'dist/chromium-extension'),
+        path.resolve(process.cwd(), 'public/chromium-extension'),
+      ];
+      let extDir = '';
+      for (const c of candidateDirs) {
+        if (nodeFs.existsSync(path.join(c, 'manifest.json'))) {
+          extDir = c;
+          break;
+        }
+      }
+      if (!extDir) {
+        res.status(404).json({ error: 'Chrome/Edge extension files were not found.' });
+        return;
+      }
+
+      const files = await fs.readdir(extDir);
+      const zip = new JSZip();
+      for (const file of files) {
+        const filePath = path.join(extDir, file);
+        const stat = await fs.stat(filePath);
+        if (stat.isFile()) {
+          zip.file(file, await fs.readFile(filePath));
+        }
+      }
+
+      const zipBuf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader(
+        'Content-Disposition',
+        'attachment; filename="URC-WESM-Chrome-Edge-MPI-Bridge.zip"'
+      );
+      res.send(zipBuf);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to package Chrome/Edge extension.';
       res.status(500).json({ error: msg });
     }
   });
@@ -1311,6 +1419,104 @@ async function createApp(options: StartServerOptions = {}) {
       next();
     });
   } else {
+    if (!isDesktop) {
+      app.get('/api/dev/option4-help-guides', async (_req: Request, res: Response) => {
+        try {
+          const outPath = path.resolve(process.cwd(), 'src', 'data', 'option4HelpSaved.json');
+          if (!nodeFs.existsSync(outPath)) {
+            return res.json({ ok: true, topics: [] });
+          }
+          const raw = await fs.readFile(outPath, 'utf8');
+          const parsed = JSON.parse(raw);
+          return res.json({
+            ok: true,
+            topics: Array.isArray(parsed) ? parsed : [],
+          });
+        } catch (err) {
+          return res.status(500).json({
+            ok: false,
+            error: err instanceof Error ? err.message : 'Failed to read help guides.',
+          });
+        }
+      });
+
+      app.post('/api/dev/option4-help-guides', async (req: Request, res: Response) => {
+        try {
+          const incoming = req.body?.topics;
+          if (!Array.isArray(incoming)) {
+            return res.status(400).json({ ok: false, error: 'Expected topics array.' });
+          }
+          const isSafeImgUrl = (u: unknown): u is string => {
+            if (typeof u !== 'string') return false;
+            if (!u) return true;
+            return (
+              u.startsWith('data:image/') ||
+              u.startsWith('/assets/') ||
+              u.startsWith('/src/assets/')
+            );
+          };
+          const sanitizeShot = (s: unknown) => {
+            if (!s || typeof s !== 'object') return undefined;
+            const rec = s as Record<string, unknown>;
+            if (!isSafeImgUrl(rec.dataUrl)) return undefined;
+            return {
+              id: typeof rec.id === 'string' ? rec.id.slice(0, 120) : '',
+              caption: typeof rec.caption === 'string' ? rec.caption.slice(0, 400) : '',
+              dataUrl: rec.dataUrl as string,
+              ...(typeof rec.originalDataUrl === 'string' && isSafeImgUrl(rec.originalDataUrl)
+                ? { originalDataUrl: rec.originalDataUrl }
+                : {}),
+              ...(Array.isArray(rec.annotations) ? { annotations: rec.annotations.slice(0, 200) } : {}),
+            };
+          };
+          const sanitized = incoming.slice(0, 100).map((item: Record<string, unknown>) => {
+            const shots = Array.isArray(item?.screenshots)
+              ? item.screenshots
+                  .map(sanitizeShot)
+                  .filter((x): x is NonNullable<typeof x> => Boolean(x))
+                  .slice(0, 20)
+              : [];
+            const steps = Array.isArray(item?.steps)
+              ? item.steps
+                  .filter((st: unknown) => st && typeof st === 'object')
+                  .slice(0, 40)
+                  .map((st: Record<string, unknown>) => {
+                    const shot = sanitizeShot(st.screenshot);
+                    return {
+                      id: typeof st.id === 'string' ? st.id.slice(0, 120) : '',
+                      title: typeof st.title === 'string' ? st.title.slice(0, 160) : '',
+                      text: typeof st.text === 'string' ? st.text.slice(0, 4000) : '',
+                      ...(shot ? { screenshot: shot } : {}),
+                    };
+                  })
+              : [];
+            return {
+              id: typeof item?.id === 'string' ? item.id.slice(0, 120) : '',
+              category: item?.category === 'error' ? 'error' : 'guide',
+              title: typeof item?.title === 'string' ? item.title.slice(0, 200) : 'Untitled Topic',
+              instructions:
+                typeof item?.instructions === 'string' ? item.instructions.slice(0, 10000) : '',
+              screenshots: shots,
+              ...(steps.length > 0 ? { steps } : {}),
+              updatedAt:
+                typeof item?.updatedAt === 'string'
+                  ? item.updatedAt.slice(0, 20)
+                  : new Date().toISOString().slice(0, 10),
+            };
+          });
+          const outPath = path.resolve(process.cwd(), 'src', 'data', 'option4HelpSaved.json');
+          await fs.mkdir(path.dirname(outPath), { recursive: true });
+          await fs.writeFile(outPath, `${JSON.stringify(sanitized, null, 2)}\n`, 'utf8');
+          return res.json({ ok: true, count: sanitized.length });
+        } catch (err) {
+          return res.status(500).json({
+            ok: false,
+            error: err instanceof Error ? err.message : 'Failed to save help guides.',
+          });
+        }
+      });
+    }
+
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },

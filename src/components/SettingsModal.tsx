@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowLeft,
   CheckSquare,
+  ChevronDown,
   ChevronRight,
   Clock,
   FolderOpen,
@@ -40,6 +41,7 @@ interface SettingsModalProps {
   updateProgress: UpdateProgressState | null;
   onUpdateDetected: (release: GitHubRelease | null) => void;
   onAllowUpdate: (release: GitHubRelease) => void;
+  onInstallStagedUpdate?: () => void;
   onUpdateSettings: (partial: Partial<AppSettings>) => void;
   onFactoryReset: () => void;
   onLog: (msg: string, level?: 'info' | 'success' | 'warn' | 'error') => void;
@@ -56,6 +58,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   updateProgress,
   onUpdateDetected,
   onAllowUpdate,
+  onInstallStagedUpdate,
   onUpdateSettings,
   onFactoryReset,
   onLog,
@@ -63,6 +66,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const [activeSection, setActiveSection] = useState<SettingsSection | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [showLayoutsList, setShowLayoutsList] = useState(false);
+  const [showColorsList, setShowColorsList] = useState(false);
 
   // Update check state inside settings
   const [checking, setChecking] = useState(false);
@@ -77,6 +82,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (!isOpen) return;
     setActiveSection(initialSection ?? null);
     setConfirmReset(false);
+    setShowLayoutsList(false);
+    setShowColorsList(false);
     if (availableUpdate) setLatestRelease(availableUpdate);
     loadOutputDirectoryHandle().then((h) => {
       setLinkedFolderName(h ? h.name : '');
@@ -244,7 +251,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-xl p-1.5 transition-all hover:bg-white/10 hover:scale-105 active:scale-95"
+            className="rounded-xl border p-1.5 transition-all hover:bg-white/10"
+            style={{ backgroundColor: 'var(--theme-input)', borderColor: 'var(--theme-border)' }}
             aria-label="Close settings"
           >
             <X className="h-4 w-4" />
@@ -311,16 +319,44 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           )}
 
           {activeSection === 'themes' && (
-            <div className="space-y-6 animate-fade-in">
-              {/* 10 Layout Designs Visual Grid (unclipped labels + wireframe previews) */}
+            <div className="space-y-4 animate-fade-in">
+              {/* 10 Layout Designs Collapsible Section */}
               <div
-                className="rounded-3xl border p-4 space-y-3 shadow-xl"
+                className="rounded-3xl border shadow-xl overflow-hidden"
                 style={{ backgroundColor: 'var(--theme-panel)', borderColor: 'var(--theme-border)' }}
               >
-                <h4 className="font-display text-xs font-bold" style={{ color: 'var(--theme-sub)' }}>
-                  Choose Layout Design (10 Unique Layouts)
-                </h4>
-                <div className="grid gap-2.5 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() => setShowLayoutsList((prev) => !prev)}
+                  aria-expanded={showLayoutsList}
+                  className="no-btn-3d flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors hover:bg-white/5 cursor-pointer"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-white"
+                      style={{ backgroundColor: 'var(--theme-acc1)' }}
+                    >
+                      <LayoutGrid className="h-4 w-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <h4 className="font-display text-xs font-bold" style={{ color: 'var(--theme-text)' }}>
+                        Layout Design (10 Unique Layouts)
+                      </h4>
+                      <p className="truncate text-[11px]" style={{ color: 'var(--theme-sub)' }}>
+                        Active:{' '}
+                        <span className="font-semibold" style={{ color: 'var(--theme-glow)' }}>
+                          {LAYOUT_DESIGNS.find((l) => l.id === (settings.layoutDesignId || 'layout_1'))?.name || 'Classic Desktop Suite'}
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronDown
+                    className={`h-4 w-4 shrink-0 transition-transform ${showLayoutsList ? 'rotate-180' : ''}`}
+                    style={{ color: 'var(--theme-sub)' }}
+                  />
+                </button>
+                {showLayoutsList && (
+                <div className="grid gap-2.5 border-t p-4 sm:grid-cols-2 animate-fade-in" style={{ borderColor: 'var(--theme-border)' }}>
                   {LAYOUT_DESIGNS.map((lay) => {
                     const active = (settings.layoutDesignId || 'layout_1') === lay.id;
                     const accent = active ? 'var(--theme-glow)' : 'var(--theme-border)';
@@ -477,14 +513,63 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     );
                   })}
                 </div>
+                )}
               </div>
 
-              {/* 8 Color Themes Grid */}
-              <div>
-                <h4 className="mb-3 font-display text-xs font-bold uppercase tracking-wide" style={{ color: 'var(--theme-sub)' }}>
-                  Choose Color Theme (8 Options)
-                </h4>
-                <div className="grid gap-3 sm:grid-cols-2">
+              {/* 8 Color Themes Collapsible Section */}
+              <div
+                className="rounded-3xl border shadow-xl overflow-hidden"
+                style={{ backgroundColor: 'var(--theme-panel)', borderColor: 'var(--theme-border)' }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setShowColorsList((prev) => !prev)}
+                  aria-expanded={showColorsList}
+                  className="no-btn-3d flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors hover:bg-white/5 cursor-pointer"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-white"
+                      style={{ backgroundColor: 'var(--theme-acc2)' }}
+                    >
+                      <Palette className="h-4 w-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <h4 className="font-display text-xs font-bold" style={{ color: 'var(--theme-text)' }}>
+                        Color Theme (8 Options)
+                      </h4>
+                      <p className="truncate text-[11px]" style={{ color: 'var(--theme-sub)' }}>
+                        Active:{' '}
+                        <span className="font-semibold" style={{ color: 'var(--theme-glow)' }}>
+                          {settings.themeName}
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2.5">
+                    {THEME_BANK[settings.themeName] && (
+                      <div className="hidden items-center gap-1 sm:flex" aria-hidden="true">
+                        {[
+                          THEME_BANK[settings.themeName].acc1,
+                          THEME_BANK[settings.themeName].acc2,
+                          THEME_BANK[settings.themeName].glow,
+                        ].map((col, idx) => (
+                          <span
+                            key={idx}
+                            className="h-3.5 w-3.5 rounded-full border border-black/20"
+                            style={{ backgroundColor: col }}
+                          />
+                        ))}
+                      </div>
+                    )}
+                    <ChevronDown
+                      className={`h-4 w-4 shrink-0 transition-transform ${showColorsList ? 'rotate-180' : ''}`}
+                      style={{ color: 'var(--theme-sub)' }}
+                    />
+                  </div>
+                </button>
+                {showColorsList && (
+                <div className="grid gap-3 border-t p-4 sm:grid-cols-2 animate-fade-in" style={{ borderColor: 'var(--theme-border)' }}>
                   {Object.values(THEME_BANK).map((th) => {
                     const active = settings.themeName === th.name;
                     return (
@@ -524,6 +609,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     );
                   })}
                 </div>
+                )}
               </div>
 
               <div
@@ -738,59 +824,66 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <button
                           type="button"
                           disabled={Boolean(updateProgress?.active)}
-                          onClick={() => onAllowUpdate(latestRelease)}
+                          onClick={() => {
+                            if (updateProgress?.stage === 'ready' && onInstallStagedUpdate) {
+                              onInstallStagedUpdate();
+                            } else {
+                              onAllowUpdate(latestRelease);
+                            }
+                          }}
                           className="btn-3d inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold text-white disabled:opacity-60"
                           style={{ backgroundColor: 'var(--theme-acc2)' }}
                         >
                           {updateProgress?.active
-                            ? `Updating (${updateProgress.percent}%)...`
-                            : updateProgress?.stage === 'error'
-                              ? 'Retry Update'
-                              : 'Allow Update'}
+                            ? updateProgress.stage === 'installing'
+                              ? 'Installing...'
+                              : `Updating (${updateProgress.percent}%)...`
+                            : updateProgress?.stage === 'ready'
+                              ? 'Restart & Install'
+                              : updateProgress?.stage === 'error'
+                                ? 'Retry Update'
+                                : 'Allow Update'}
                         </button>
                       )}
                     </div>
 
-                    {updateProgress && (updateProgress.active || updateProgress.stage === 'error') && (
-                      <div
-                        className={`space-y-2 rounded-2xl border p-3 text-[11px] ${
-                          updateProgress.stage === 'error'
-                            ? 'border-red-500/40 bg-red-500/10 text-red-300'
-                            : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2 font-semibold">
-                          <span className="truncate">{updateProgress.message}</span>
+                    {updateProgress &&
+                      (updateProgress.active ||
+                        updateProgress.stage === 'ready' ||
+                        updateProgress.stage === 'error') && (
+                        <div
+                          className={`space-y-2 rounded-2xl border p-3 text-[11px] ${
+                            updateProgress.stage === 'error'
+                              ? 'border-red-500/40 bg-red-500/10 text-red-300'
+                              : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 font-semibold">
+                            <span className="truncate">{updateProgress.message}</span>
+                            {updateProgress.active && (
+                              <span className="font-mono-tabular shrink-0">{updateProgress.percent}%</span>
+                            )}
+                          </div>
                           {updateProgress.active && (
-                            <span className="font-mono-tabular shrink-0">{updateProgress.percent}%</span>
+                            <>
+                              <div className="h-2 w-full overflow-hidden rounded-full bg-black/30">
+                                <div
+                                  className="h-full rounded-full transition-all duration-200"
+                                  style={{
+                                    width: `${Math.max(4, updateProgress.percent)}%`,
+                                    backgroundColor: 'var(--theme-acc2)',
+                                  }}
+                                />
+                              </div>
+                              {updateProgress.stage !== 'installing' && (
+                                <p className="text-[10px] opacity-80">
+                                  Downloading in the background — you can close Settings and keep working.
+                                </p>
+                              )}
+                            </>
                           )}
                         </div>
-                        {updateProgress.active && (
-                          <div className="h-2 w-full overflow-hidden rounded-full bg-black/30">
-                            <div
-                              className="h-full rounded-full transition-all duration-200"
-                              style={{
-                                width: `${Math.max(4, updateProgress.percent)}%`,
-                                backgroundColor: 'var(--theme-acc2)',
-                              }}
-                            />
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {latestRelease.body && (
-                      <pre
-                        className="whitespace-pre-wrap rounded-2xl border p-3 font-sans text-xs leading-relaxed"
-                        style={{
-                          backgroundColor: 'var(--theme-input)',
-                          borderColor: 'var(--theme-border)',
-                          color: 'var(--theme-sub)',
-                        }}
-                      >
-                        {latestRelease.body}
-                      </pre>
-                    )}
+                      )}
                   </div>
                 )}
               </div>
@@ -905,7 +998,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             const activeVer = (executableInfo?.installedTag || installedVersion).replace(/^v?/i, 'v').toLowerCase();
             const activeDisplay = (executableInfo?.installedTag || installedVersion).replace(/^v?/i, 'v');
             return (
-              <div className="space-y-3 animate-fade-in">
+              <div className="space-y-2 animate-fade-in">
                 <div
                   className="flex items-center justify-between rounded-2xl border px-4 py-2.5 text-xs shadow-sm"
                   style={{ borderColor: 'var(--theme-border)', backgroundColor: 'var(--theme-panel)' }}
@@ -930,7 +1023,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   return (
                     <div
                       key={rel.version}
-                      className="rounded-3xl border p-4 shadow-lg"
+                      className="rounded-2xl border px-3.5 py-2.5 shadow-sm"
                       style={{
                         borderColor: isActiveRel ? 'var(--theme-glow)' : 'var(--theme-border)',
                         backgroundColor: 'var(--theme-panel)',
@@ -950,15 +1043,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             </span>
                           )}
                         </div>
-                        <span className="shrink-0 font-mono-tabular text-[11px]" style={{ color: 'var(--theme-sub)' }}>
-                          {rel.date}
-                        </span>
+                        {!rel.entries && (
+                          <span className="shrink-0 font-mono-tabular text-[10px]" style={{ color: 'var(--theme-sub)' }}>
+                            {rel.date}
+                          </span>
+                        )}
                       </div>
-                      <ul className="mt-2 list-disc space-y-1 pl-4 text-xs" style={{ color: 'var(--theme-sub)' }}>
-                        {rel.notes.map((n, i) => (
-                          <li key={i}>{n}</li>
-                        ))}
-                      </ul>
+                      {rel.entries ? (
+                        <div className="mt-2 space-y-2">
+                          {rel.entries.map((entry, idx) => (
+                            <div
+                              key={entry.date}
+                              className={idx > 0 ? 'border-t pt-1.5' : ''}
+                              style={{ borderColor: 'var(--theme-border)' }}
+                            >
+                              <div className="font-mono-tabular text-[10px] font-semibold" style={{ color: 'var(--theme-text)' }}>
+                                {entry.date}
+                              </div>
+                              <ul className="mt-0.5 list-disc space-y-0.5 pl-4 text-[11px] leading-snug" style={{ color: 'var(--theme-sub)' }}>
+                                {entry.notes.map((n, i) => (
+                                  <li key={i}>{n}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] leading-snug" style={{ color: 'var(--theme-sub)' }}>
+                          {(rel.notes || []).map((n, i) => (
+                            <li key={i}>{n}</li>
+                          ))}
+                        </ul>
+                      )}
                     </div>
                   );
                 })}
@@ -967,20 +1083,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           })()}
         </div>
 
-        {/* Footer */}
-        <div
-          className="flex shrink-0 justify-end border-t px-5 py-3"
-          style={{ borderColor: 'var(--theme-border)', backgroundColor: 'var(--theme-panel)' }}
-        >
-          <button
-            type="button"
-            onClick={onClose}
-            className="btn-3d rounded-xl border px-4 py-1.5 text-xs font-bold"
-            style={{ borderColor: 'var(--theme-border)' }}
+        {/* Footer — shown only on main Settings panel */}
+        {activeSection === null && (
+          <div
+            className="flex shrink-0 justify-end border-t px-5 py-3"
+            style={{ borderColor: 'var(--theme-border)', backgroundColor: 'var(--theme-panel)' }}
           >
-            Close Settings
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="btn-3d rounded-xl border px-4 py-1.5 text-xs font-bold"
+              style={{ borderColor: 'var(--theme-border)' }}
+            >
+              Close Settings
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

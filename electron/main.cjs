@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell, dialog, screen, clipboard, desktopCapturer } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, screen, clipboard, desktopCapturer, nativeImage } = require('electron');
 const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -28,7 +28,7 @@ let dragResizeSession = null;
 let dragResizeInterval = null;
 
 if (process.platform === 'win32') {
-  app.setAppUserModelId('com.urc.wesm.suite.v100');
+  app.setAppUserModelId('com.urc.wesm.suite.v1010');
 }
 
 // Single-instance lock so double-clicking the exe again focuses the open window
@@ -96,7 +96,7 @@ const INSTANT_SPLASH_HTML =
       .box{text-align:center}
       .t{font-size:20px;font-weight:800;letter-spacing:-0.02em}
       .s{margin-top:6px;font-size:12px;color:#94a3b8}
-    </style></head><body><div class="box"><div class="t">URC-WESM Suite v1.0.8</div><div class="s">Opening workspace...</div></div></body></html>`
+    </style></head><body><div class="box"><div class="t">URC-WESM Suite v1.0.10</div><div class="s">Opening workspace...</div></div></body></html>`
   );
 
 function getWindowStatePayload() {
@@ -130,7 +130,69 @@ function emitWindowState() {
   }
 }
 
+function resolveAppIconPath() {
+  const fileName = process.platform === 'win32' ? 'icon.ico' : 'icon.png';
+  const candidates = [
+    path.join(__dirname, fileName).replace(/app\.asar([\\/])/i, 'app.asar.unpacked$1'),
+    process.resourcesPath ? path.join(process.resourcesPath, 'app.asar.unpacked', fileName) : '',
+    process.resourcesPath ? path.join(process.resourcesPath, fileName) : '',
+    path.join(__dirname, fileName),
+  ].filter(Boolean);
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) return p;
+    } catch {}
+  }
+  return path.join(__dirname, fileName);
+}
+
+function resolvePersistentAppIconPath() {
+  const srcPath = resolveAppIconPath();
+  if (process.platform !== 'win32') return srcPath;
+  try {
+    const ext = path.extname(srcPath) || '.ico';
+    const userDataDir = app.getPath('userData');
+    fs.mkdirSync(userDataDir, { recursive: true });
+    const cachedIcon = path.join(userDataDir, `urc-wesm-suite-icon${ext}`);
+    const srcStat = fs.statSync(srcPath);
+    let needCopy = true;
+    try {
+      const dstStat = fs.statSync(cachedIcon);
+      if (dstStat.size === srcStat.size && dstStat.size > 0) needCopy = false;
+    } catch {}
+    if (needCopy) {
+      fs.copyFileSync(srcPath, cachedIcon);
+    }
+    if (fs.existsSync(cachedIcon)) return cachedIcon;
+  } catch {}
+  return srcPath;
+}
+
+function createAppNativeIcon() {
+  try {
+    const iconPath = resolvePersistentAppIconPath();
+    const pngPath = iconPath.replace(/\.ico$/i, '.png');
+    const candidates = [
+      path.join(__dirname, 'icon.png').replace(/app\.asar([\\/])/i, 'app.asar.unpacked$1'),
+      pngPath,
+      iconPath,
+    ];
+    for (const p of candidates) {
+      if (!p || !fs.existsSync(p)) continue;
+      const img = nativeImage.createFromPath(p);
+      if (img && !img.isEmpty()) return img;
+    }
+  } catch {}
+  return null;
+}
+
 async function createDesktopWindow() {
+  const appIconPath = resolvePersistentAppIconPath();
+  const appNativeIcon = createAppNativeIcon();
+  const windowIcon =
+    process.platform === 'win32' && /\.ico$/i.test(appIconPath) && !/app\.asar[\\/]/i.test(appIconPath)
+      ? appIconPath
+      : appNativeIcon || appIconPath;
   // Show the frameless resizable window IMMEDIATELY for instant perceived startup
   mainWindow = new BrowserWindow({
     width: 1140,
@@ -147,8 +209,8 @@ async function createDesktopWindow() {
     show: true,
     autoHideMenuBar: true,
     backgroundColor: '#090d16',
-    title: 'URC-WESM Suite v1.0.8',
-    icon: path.join(__dirname, process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
+    title: 'URC-WESM Suite v1.0.10',
+    icon: windowIcon,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -158,13 +220,33 @@ async function createDesktopWindow() {
     },
   });
 
+  if (process.platform === 'win32') {
+    try {
+      if (/\.ico$/i.test(appIconPath) && !/app\.asar[\\/]/i.test(appIconPath)) {
+        mainWindow.setIcon(appIconPath);
+      } else if (appNativeIcon && !appNativeIcon.isEmpty()) {
+        mainWindow.setIcon(appNativeIcon);
+      }
+    } catch {
+      // ignore setIcon failure
+    }
+  } else if (appNativeIcon && !appNativeIcon.isEmpty()) {
+    try {
+      mainWindow.setIcon(appNativeIcon);
+    } catch {}
+  }
+
   if (process.platform === 'win32' && typeof mainWindow.setAppDetails === 'function') {
     try {
       const relaunchExe = resolveTargetExecutablePath();
-      const fallbackIco = path.join(__dirname, 'icon.ico');
+      const innerStampedExe = path.resolve(app.getPath('exe'));
+      const iconSource =
+        appIconPath && /\.ico$/i.test(appIconPath) && !/app\.asar[\\/]/i.test(appIconPath)
+          ? appIconPath
+          : innerStampedExe;
       mainWindow.setAppDetails({
-        appId: 'com.urc.wesm.suite.v100',
-        appIconPath: fs.existsSync(relaunchExe) ? relaunchExe : fallbackIco,
+        appId: 'com.urc.wesm.suite.v1010',
+        appIconPath: iconSource,
         appIconIndex: 0,
         relaunchCommand: `"${relaunchExe}"`,
         relaunchDisplayName: 'URC-WESM Suite',
@@ -445,6 +527,9 @@ ipcMain.on('desktop:drag-resize-end', () => {
 
 ipcMain.on('desktop:close', () => {
   if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.webContents.session.flushStorageData();
+    } catch {}
     mainWindow.close();
   } else {
     app.quit();
@@ -709,8 +794,14 @@ ipcMain.handle('desktop:save-files-to-folder', async (_event, payload) => {
   }
 });
 
-async function bringMpiAndClockWindowsVisibleWin32() {
+async function bringMpiAndClockWindowsVisibleWin32(preferredBrowser) {
   if (process.platform !== 'win32') return;
+  const targetProc =
+    preferredBrowser === 'chrome'
+      ? 'chrome'
+      : preferredBrowser === 'edge'
+        ? 'msedge'
+        : 'firefox';
   const psScript = `
 Add-Type -TypeDefinition @"
 using System;
@@ -745,7 +836,7 @@ $cb = [UrcWinZ+EnumProc]{
   [void][UrcWinZ]::GetWindowThreadProcessId($hwnd, [ref]$wpid)
   $pname = ''
   try { $pname = (Get-Process -Id $wpid -ErrorAction Stop).ProcessName.ToLowerInvariant() } catch {}
-  if ($pname -ne 'firefox' -and $pname -ne 'chrome') { return $true }
+  if ($pname -ne 'firefox' -and $pname -ne 'chrome' -and $pname -ne 'msedge') { return $true }
   $rect = New-Object UrcWinZ+RECT
   [void][UrcWinZ]::GetWindowRect($hwnd, [ref]$rect)
   $w = $rect.Right - $rect.Left
@@ -766,9 +857,13 @@ $cb = [UrcWinZ+EnumProc]{
 }
 [void][UrcWinZ]::EnumWindows($cb, [IntPtr]::Zero)
 
-$fx = $list | Where-Object { $_.Proc -eq 'firefox' -and $_.Title -match '-\\s*MPI\\s*-' } | Select-Object -First 1
+$prefProc = '${targetProc}'
+$fx = $list | Where-Object { $_.Proc -eq $prefProc -and $_.Title -match '-\\s*MPI\\s*-' } | Select-Object -First 1
 if (-not $fx) {
-  $fx = $list | Where-Object { $_.Proc -eq 'firefox' } | Sort-Object Area -Descending | Select-Object -First 1
+  $fx = $list | Where-Object { $_.Title -match '-\\s*MPI\\s*-' } | Select-Object -First 1
+}
+if (-not $fx) {
+  $fx = $list | Where-Object { $_.Proc -eq $prefProc } | Sort-Object Area -Descending | Select-Object -First 1
 }
 if (-not $fx) { exit 0 }
 
@@ -786,7 +881,7 @@ $fxRect = New-Object UrcWinZ+RECT
 $fxArea = [Math]::Max(1, ($fxRect.Right - $fxRect.Left) * ($fxRect.Bottom - $fxRect.Top))
 
 $chromes = $list | Where-Object {
-  $_.Proc -eq 'chrome' -and ([UrcWinZ]::MonitorFromWindow($_.Hwnd, 2) -eq $fxMon)
+  $_.Hwnd -ne $fx.Hwnd -and ($_.Proc -eq 'chrome' -or $_.Proc -eq 'msedge') -and ([UrcWinZ]::MonitorFromWindow($_.Hwnd, 2) -eq $fxMon)
 } | Sort-Object @{ Expression = { if ($_.Title -match 'clock') { 0 } else { 1 } } }, Area
 
 foreach ($ch in $chromes) {
@@ -859,7 +954,7 @@ ipcMain.handle('desktop:capture-screen', async (_event, payload) => {
           hidMainWindow = true;
         }
       }
-      await bringMpiAndClockWindowsVisibleWin32();
+      await bringMpiAndClockWindowsVisibleWin32(payload?.preferredBrowser);
       await new Promise((r) => setTimeout(r, 180));
     }
 
@@ -934,7 +1029,10 @@ ipcMain.handle('desktop:open-compliance-window', async (_event, payload) => {
       autoHideMenuBar: true,
       backgroundColor: bgHex,
       title: 'Compliance Intervals',
-      icon: path.join(__dirname, process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
+      icon:
+        process.platform === 'win32'
+          ? resolvePersistentAppIconPath()
+          : createAppNativeIcon() || resolveAppIconPath(),
       webPreferences: {
         preload: path.join(__dirname, 'preload.cjs'),
         contextIsolation: true,
@@ -1116,19 +1214,23 @@ function findInstalledFirefoxExe() {
   return '';
 }
 
+function resolveInternalExtensionDir(subfolderName) {
+  let baseDir;
+  try {
+    baseDir = app.getPath('userData');
+  } catch {
+    baseDir = path.join(os.tmpdir(), 'URC-WESM-Suite');
+  }
+  return path.join(baseDir, 'extensions', subfolderName);
+}
+
 function extractBundledFirefoxExtension() {
   const sourceDir = resolveBundledFirefoxExtensionDir();
   if (!sourceDir) {
     return { ok: false, error: 'Bundled Firefox extension files were not found in this app build.' };
   }
 
-  let docsDir;
-  try {
-    docsDir = app.getPath('documents');
-  } catch {
-    docsDir = getDefaultOutputFolder();
-  }
-  const targetDir = path.join(docsDir, 'URC-WESM-Firefox-Extension');
+  const targetDir = resolveInternalExtensionDir('firefox');
   fs.mkdirSync(targetDir, { recursive: true });
 
   const entries = fs.readdirSync(sourceDir, { withFileTypes: true });
@@ -1187,6 +1289,115 @@ ipcMain.handle('desktop:prepare-firefox-extension', async (_event, payload) => {
       }
     }
     return extracted;
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+});
+
+function resolveBundledChromiumExtensionDir() {
+  const candidates = [
+    path.join(resolveDistDir(), 'chromium-extension'),
+    path.join(__dirname, '..', 'dist', 'chromium-extension'),
+    path.join(__dirname, '..', 'public', 'chromium-extension'),
+  ];
+  for (const dir of candidates) {
+    if (fs.existsSync(path.join(dir, 'manifest.json'))) return dir;
+  }
+  return '';
+}
+
+function findInstalledChromiumExe(browser) {
+  if (process.platform === 'win32') {
+    const candidates =
+      browser === 'edge'
+        ? [
+            'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+            'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+          ]
+        : [
+            'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+            'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+            ...(process.env.LOCALAPPDATA
+              ? [path.join(process.env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe')]
+              : []),
+          ];
+    for (const exe of candidates) {
+      if (fs.existsSync(exe)) return exe;
+    }
+    return '';
+  }
+  return '';
+}
+
+function extractBundledChromiumExtension() {
+  const sourceDir = resolveBundledChromiumExtensionDir();
+  if (!sourceDir) {
+    return { ok: false, error: 'Bundled Chrome/Edge extension files were not found in this app build.' };
+  }
+
+  const targetDir = resolveInternalExtensionDir('chromium');
+  fs.mkdirSync(targetDir, { recursive: true });
+
+  const entries = fs.readdirSync(sourceDir, { withFileTypes: true });
+  let fileCount = 0;
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    fs.copyFileSync(path.join(sourceDir, entry.name), path.join(targetDir, entry.name));
+    fileCount++;
+  }
+
+  const manifestPath = path.join(targetDir, 'manifest.json');
+  let version = '';
+  try {
+    const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    if (parsed && typeof parsed.version === 'string') version = parsed.version;
+  } catch {}
+
+  try {
+    clipboard.writeText(targetDir);
+  } catch {}
+
+  return { ok: true, folderPath: targetDir, manifestPath, fileCount, version };
+}
+
+ipcMain.handle('desktop:prepare-chromium-extension', async (_event, payload) => {
+  try {
+    const browser = payload?.browser === 'edge' ? 'edge' : 'chrome';
+    const extensionsUrl = browser === 'edge' ? 'edge://extensions' : 'chrome://extensions';
+    const extracted = extractBundledChromiumExtension();
+    if (!extracted.ok) return extracted;
+
+    let browserLaunched = false;
+    if (payload?.openBrowser !== false) {
+      const exe = findInstalledChromiumExe(browser);
+      if (exe) {
+        try {
+          const child = spawn(exe, [extensionsUrl], {
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: false,
+          });
+          child.unref();
+          browserLaunched = true;
+        } catch {}
+      }
+    }
+
+    if (payload?.reveal !== false) {
+      try {
+        shell.openPath(extracted.folderPath);
+      } catch {}
+    }
+
+    return {
+      ...extracted,
+      browser,
+      browserLaunched,
+      extensionsUrl,
+    };
   } catch (err) {
     return {
       ok: false,
@@ -1552,6 +1763,523 @@ ipcMain.handle('desktop:quick-setup-firefox-extension', async () => {
   }
 });
 
+function autoLoadChromiumUnpackedExtension(browser, folderPath) {
+  return new Promise((resolve) => {
+    if (process.platform !== 'win32') {
+      resolve({ autoLoadStatus: 'UNSUPPORTED' });
+      return;
+    }
+
+    const procName = browser === 'edge' ? 'msedge' : 'chrome';
+    const psPath = path.join(os.tmpdir(), `urc_wesm_cr_autoload_${Date.now()}.ps1`);
+    const psScript = [
+      "$ErrorActionPreference = 'SilentlyContinue'",
+      'Add-Type -AssemblyName UIAutomationClient',
+      'Add-Type -AssemblyName UIAutomationTypes',
+      'Add-Type -AssemblyName System.Windows.Forms',
+      "Add-Type -TypeDefinition @'",
+      'using System;',
+      'using System.Collections.Generic;',
+      'using System.Runtime.InteropServices;',
+      'using System.Text;',
+      'public class CrAuto {',
+      '  public delegate bool EnumWindowsProc(IntPtr h, IntPtr l);',
+      '  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();',
+      '  [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint f, uint t, out IntPtr r);',
+      '  [DllImport("oleacc.dll")] public static extern int AccessibleObjectFromWindow(IntPtr hwnd, uint dwId, ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object ppvObject);',
+      '  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc e, IntPtr l);',
+      '  [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr p, EnumWindowsProc e, IntPtr l);',
+      '  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);',
+      '  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();',
+      '  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);',
+      '  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);',
+      '  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);',
+      '  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);',
+      '  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);',
+      '  [DllImport("user32.dll")] public static extern IntPtr SetFocus(IntPtr h);',
+      '  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);',
+      '  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int m);',
+      '  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int m);',
+      '  [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr d, int id);',
+      '  [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] public static extern IntPtr SendText(IntPtr h, uint m, IntPtr w, string l);',
+      '  [DllImport("user32.dll", EntryPoint="SendMessageW")] public static extern IntPtr SendMsg(IntPtr h, uint m, IntPtr w, IntPtr l);',
+      '  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);',
+      '  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);',
+      '  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);',
+      '  [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);',
+      '  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);',
+      '  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }',
+      '  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }',
+      '  public static string Cls(IntPtr h) { var sb = new StringBuilder(128); GetClassName(h, sb, 128); return sb.ToString(); }',
+      '  public static string Txt(IntPtr h) { var sb = new StringBuilder(256); GetWindowText(h, sb, 256); return sb.ToString(); }',
+      '  public static uint Pid(IntPtr h) { uint p = 0; GetWindowThreadProcessId(h, out p); return p; }',
+      '  public static List<IntPtr> GetRenderHosts(IntPtr topWin) {',
+      '    var list = new List<IntPtr>();',
+      '    EnumChildWindows(topWin, (c, l) => {',
+      '      string cls = Cls(c);',
+      '      if (cls.Equals("Chrome_RenderWidgetHostHWND", StringComparison.OrdinalIgnoreCase)) {',
+      '        list.Add(c);',
+      '      }',
+      '      return true;',
+      '    }, IntPtr.Zero);',
+      '    return list;',
+      '  }',
+      '  public static void WakeChromiumA11y(IntPtr topWin) {',
+      '    try {',
+      '      Guid iid = new Guid("618736e0-3c3d-11cf-810c-00aa00389b71");',
+      '      object acc = null;',
+      '      AccessibleObjectFromWindow(topWin, 0xFFFFFFFCu, ref iid, out acc);',
+      '      IntPtr res;',
+      '      SendMessageTimeout(topWin, 0x003D, IntPtr.Zero, (IntPtr)(-25), 2, 150, out res);',
+      '      SendMessageTimeout(topWin, 0x003D, IntPtr.Zero, (IntPtr)(-4), 2, 150, out res);',
+      '      foreach (var rh in GetRenderHosts(topWin)) {',
+      '        object rAcc = null;',
+      '        AccessibleObjectFromWindow(rh, 0xFFFFFFFCu, ref iid, out rAcc);',
+      '        SendMessageTimeout(rh, 0x003D, IntPtr.Zero, (IntPtr)(-25), 2, 150, out res);',
+      '        SendMessageTimeout(rh, 0x003D, IntPtr.Zero, (IntPtr)(-4), 2, 150, out res);',
+      '      }',
+      '    } catch {}',
+      '  }',
+      '  public static void SendCtrlKey(byte vk) {',
+      '    keybd_event(0x11, 0, 0, UIntPtr.Zero);',
+      '    keybd_event(vk, 0, 0, UIntPtr.Zero);',
+      '    System.Threading.Thread.Sleep(45);',
+      '    keybd_event(vk, 0, 2, UIntPtr.Zero);',
+      '    keybd_event(0x11, 0, 2, UIntPtr.Zero);',
+      '  }',
+      '  public static void PressEnter() {',
+      '    keybd_event(0x0D, 0, 0, UIntPtr.Zero);',
+      '    System.Threading.Thread.Sleep(45);',
+      '    keybd_event(0x0D, 0, 2, UIntPtr.Zero);',
+      '  }',
+      '  public static void CloseExtensionsTabIfFocused() {',
+      '    IntPtr fg = GetForegroundWindow();',
+      '    if (fg == IntPtr.Zero) return;',
+      '    if (!Cls(fg).Equals("Chrome_WidgetWin_1", StringComparison.OrdinalIgnoreCase)) return;',
+      '    if (Txt(fg).IndexOf("Extensions", StringComparison.OrdinalIgnoreCase) < 0) return;',
+      '    SendCtrlKey(0x57);',
+      '  }',
+      '  public static void ClickAt(int x, int y) {',
+      '    POINT oldP; GetCursorPos(out oldP);',
+      '    SetCursorPos(x, y); System.Threading.Thread.Sleep(45);',
+      '    mouse_event(2, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(40);',
+      '    mouse_event(4, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(45);',
+      '    SetCursorPos(oldP.X, oldP.Y);',
+      '  }',
+      '  public static IntPtr FindFolderEdit(IntPtr dlg) {',
+      '    foreach (int id in new int[] { 1152, 1148 }) {',
+      '      IntPtr d = GetDlgItem(dlg, id);',
+      '      if (d != IntPtr.Zero && Cls(d).Equals("Edit", StringComparison.OrdinalIgnoreCase)) return d;',
+      '    }',
+      '    IntPtr found = IntPtr.Zero;',
+      '    EnumChildWindows(dlg, (c, l) => {',
+      '      if (Cls(c).Equals("ComboBoxEx32", StringComparison.OrdinalIgnoreCase)) {',
+      '        EnumChildWindows(c, (cc, ll) => {',
+      '          if (Cls(cc).Equals("Edit", StringComparison.OrdinalIgnoreCase)) { found = cc; return false; }',
+      '          return true;',
+      '        }, IntPtr.Zero);',
+      '        if (found != IntPtr.Zero) return false;',
+      '      }',
+      '      return true;',
+      '    }, IntPtr.Zero);',
+      '    if (found != IntPtr.Zero) return found;',
+      '    EnumChildWindows(dlg, (c, l) => {',
+      '      if (Cls(c).Equals("Edit", StringComparison.OrdinalIgnoreCase)) { found = c; return false; }',
+      '      return true;',
+      '    }, IntPtr.Zero);',
+      '    return found;',
+      '  }',
+      '}',
+      "'@",
+      '[void][CrAuto]::SetProcessDPIAware()',
+      '$folderPath = $env:URC_EXT_FOLDER',
+      '$procName = $env:URC_BROWSER_PROC',
+      '$extUrl = $env:URC_EXT_URL',
+      'if (-not $folderPath -or -not (Test-Path -LiteralPath $folderPath)) { Write-Output "NO_FOLDER"; exit 0 }',
+      'function Get-ExtensionsWindows {',
+      '  $pids = @{}',
+      '  Get-Process -Name $procName -ErrorAction SilentlyContinue | ForEach-Object { $pids[[uint32]$_.Id] = $true }',
+      '  $extList = New-Object System.Collections.Generic.List[IntPtr]',
+      '  $otherList = New-Object System.Collections.Generic.List[IntPtr]',
+      '  $fg = [CrAuto]::GetForegroundWindow()',
+      '  $cb = [CrAuto+EnumWindowsProc]{',
+      '    param($h, $l)',
+      '    if ([CrAuto]::IsWindowVisible($h)) {',
+      '      if ([CrAuto]::Cls($h) -eq "Chrome_WidgetWin_1" -and $pids.ContainsKey([CrAuto]::Pid($h))) {',
+      '        $t = [CrAuto]::Txt($h)',
+      '        if ($t -match "Extensions") {',
+      '          if ($h -eq $fg) { $extList.Insert(0, $h) } else { $extList.Add($h) }',
+      '        } elseif ($t.Length -gt 0) {',
+      '          $otherList.Add($h)',
+      '        }',
+      '      }',
+      '    }',
+      '    return $true',
+      '  }',
+      '  [void][CrAuto]::EnumWindows($cb, [IntPtr]::Zero)',
+      '  return @{ Ext = $extList; Other = $otherList }',
+      '}',
+      'function Get-BrowserFolderDialog {',
+      '  $pids = @{}',
+      '  Get-Process -Name $procName -ErrorAction SilentlyContinue | ForEach-Object { $pids[[uint32]$_.Id] = $true }',
+      '  $script:foundDlg = [IntPtr]::Zero',
+      '  $cb = [CrAuto+EnumWindowsProc]{',
+      '    param($h, $l)',
+      '    if ([CrAuto]::IsWindowVisible($h) -and [CrAuto]::Cls($h) -eq "#32770" -and $pids.ContainsKey([CrAuto]::Pid($h))) {',
+      '      $e = [CrAuto]::FindFolderEdit($h)',
+      '      if ($e -ne [IntPtr]::Zero) { $script:foundDlg = $h; return $false }',
+      '    }',
+      '    return $true',
+      '  }',
+      '  [void][CrAuto]::EnumWindows($cb, [IntPtr]::Zero)',
+      '  return $script:foundDlg',
+      '}',
+      'function Activate-UiaElement($el, $win) {',
+      '  $inv = $null',
+      '  if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv) -and $inv) {',
+      '    $inv.Invoke(); return $true',
+      '  }',
+      '  $rect = $el.Current.BoundingRectangle',
+      '  if ($rect.Width -gt 4 -and $rect.Height -gt 4) {',
+      '    if ([CrAuto]::IsIconic($win)) { [void][CrAuto]::ShowWindow($win, 9); Start-Sleep -Milliseconds 220 }',
+      '    [void][CrAuto]::SetForegroundWindow($win)',
+      '    [void][CrAuto]::BringWindowToTop($win)',
+      '    Start-Sleep -Milliseconds 140',
+      '    [CrAuto]::ClickAt([int]($rect.Left + ($rect.Width / 2)), [int]($rect.Top + ($rect.Height / 2)))',
+      '    return $true',
+      '  }',
+      '  return $false',
+      '}',
+      'function Find-And-Trigger-InRoot($root, $win, [ref]$toggledDevMode, [ref]$openedNav) {',
+      '  $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)',
+      '  if (-not $all -or $all.Count -eq 0) { return $false }',
+      '  foreach ($el in $all) {',
+      '    $nm = ""; $aid = ""; $en = $false',
+      '    try { $nm = [string]$el.Current.Name } catch {}',
+      '    try { $aid = [string]$el.Current.AutomationId } catch {}',
+      '    try { $en = [bool]$el.Current.IsEnabled } catch {}',
+      '    if (($aid -eq "loadUnpacked" -or $nm -match "Load unpacked") -and $en) {',
+      '      if (Activate-UiaElement $el $win) { return $true }',
+      '    }',
+      '  }',
+      '  if (-not $toggledDevMode.Value) {',
+      '    foreach ($el in $all) {',
+      '      $nm = ""; $aid = ""; $en = $false',
+      '      try { $nm = [string]$el.Current.Name } catch {}',
+      '      try { $aid = [string]$el.Current.AutomationId } catch {}',
+      '      try { $en = [bool]$el.Current.IsEnabled } catch {}',
+      '      if ($aid -eq "devMode" -or $nm -match "Developer mode") {',
+      '        $tp = $null',
+      '        if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$tp) -and $tp) {',
+      '          if ($tp.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::Off) {',
+      '            $tp.Toggle()',
+      '            $toggledDevMode.Value = $true',
+      '            Start-Sleep -Milliseconds 650',
+      '          } else {',
+      '            $toggledDevMode.Value = $true',
+      '          }',
+      '          return $false',
+      '        }',
+      '      }',
+      '    }',
+      '    foreach ($el in $all) {',
+      '      $nm = ""; $ct = ""; $en = $false',
+      '      try { $nm = [string]$el.Current.Name } catch {}',
+      '      try { $ct = [string]$el.Current.ControlType.ProgrammaticName } catch {}',
+      '      try { $en = [bool]$el.Current.IsEnabled } catch {}',
+      '      if ($nm -match "Developer mode" -and $en -and $ct -match "Button|CheckBox|Custom|Pane") {',
+      '        if (Activate-UiaElement $el $win) {',
+      '          $toggledDevMode.Value = $true',
+      '          Start-Sleep -Milliseconds 650',
+      '          return $false',
+      '        }',
+      '      }',
+      '    }',
+      '  }',
+      '  if (-not $openedNav.Value) {',
+      '    foreach ($el in $all) {',
+      '      $nm = ""; $ct = ""; $en = $false',
+      '      try { $nm = [string]$el.Current.Name } catch {}',
+      '      try { $ct = [string]$el.Current.ControlType.ProgrammaticName } catch {}',
+      '      try { $en = [bool]$el.Current.IsEnabled } catch {}',
+      '      if ($en -and $ct -match "Button" -and $nm -match "Open extensions menu|Main menu|Navigation") {',
+      '        if (Activate-UiaElement $el $win) {',
+      '          $openedNav.Value = $true',
+      '          Start-Sleep -Milliseconds 450',
+      '          return $false',
+      '        }',
+      '      }',
+      '    }',
+      '  }',
+      '  return $false',
+      '}',
+      '$ae = [System.Windows.Automation.AutomationElement]',
+      '$clicked = $false',
+      '$toggledDevMode = $false',
+      '$openedNav = $false',
+      '$navigatedToExt = $false',
+      '$sawWin = $false',
+      '$sawExtWin = $false',
+      '$focusedOnce = $false',
+      '$deadline = (Get-Date).AddSeconds(18)',
+      '$startAt = Get-Date',
+      'Start-Sleep -Milliseconds 900',
+      'while ((Get-Date) -lt $deadline -and -not $clicked) {',
+      '  $res = Get-ExtensionsWindows',
+      '  $extWins = $res.Ext',
+      '  $otherWins = $res.Other',
+      '  if ($extWins.Count -gt 0) { $sawExtWin = $true; $sawWin = $true }',
+      '  elseif ($otherWins.Count -gt 0) { $sawWin = $true }',
+      '  if ($extWins.Count -eq 0 -and $otherWins.Count -gt 0 -and -not $navigatedToExt -and $extUrl -and (((Get-Date) - $startAt).TotalSeconds -ge 1.8)) {',
+      '    $wNav = $otherWins[0]',
+      '    try {',
+      '      if ([CrAuto]::IsIconic($wNav)) { [void][CrAuto]::ShowWindow($wNav, 9); Start-Sleep -Milliseconds 220 }',
+      '      $wrNav = New-Object CrAuto+RECT',
+      '      if ([CrAuto]::GetWindowRect($wNav, [ref]$wrNav) -and ($wrNav.Right - $wrNav.Left) -lt 1050) {',
+      '        [void][CrAuto]::ShowWindow($wNav, 3); Start-Sleep -Milliseconds 220',
+      '      }',
+      '      [void][CrAuto]::SetForegroundWindow($wNav)',
+      '      [void][CrAuto]::BringWindowToTop($wNav)',
+      '      Start-Sleep -Milliseconds 220',
+      '      [System.Windows.Forms.Clipboard]::SetText($extUrl)',
+      '      [CrAuto]::SendCtrlKey(0x54)',
+      '      Start-Sleep -Milliseconds 280',
+      '      [CrAuto]::SendCtrlKey(0x4C)',
+      '      Start-Sleep -Milliseconds 140',
+      '      [CrAuto]::SendCtrlKey(0x56)',
+      '      Start-Sleep -Milliseconds 140',
+      '      [CrAuto]::PressEnter()',
+      '      Start-Sleep -Milliseconds 250',
+      '      [System.Windows.Forms.Clipboard]::SetText($folderPath)',
+      '      $navigatedToExt = $true',
+      '      Start-Sleep -Milliseconds 700',
+      '      continue',
+      '    } catch {}',
+      '  }',
+      '  $targets = if ($extWins.Count -gt 0) { $extWins } elseif (((Get-Date) - $startAt).TotalSeconds -ge 8) { $otherWins } else { $null }',
+      '  if ($targets) {',
+      '    foreach ($w in $targets) {',
+      '      try {',
+      '        if (-not $focusedOnce -and [CrAuto]::Txt($w) -match "Extensions") {',
+      '          if ([CrAuto]::IsIconic($w)) { [void][CrAuto]::ShowWindow($w, 9); Start-Sleep -Milliseconds 220 }',
+      '          $wr = New-Object CrAuto+RECT',
+      '          if ([CrAuto]::GetWindowRect($w, [ref]$wr) -and ($wr.Right - $wr.Left) -lt 1050) {',
+      '            [void][CrAuto]::ShowWindow($w, 3); Start-Sleep -Milliseconds 220',
+      '          }',
+      '          [void][CrAuto]::SetForegroundWindow($w)',
+      '          [void][CrAuto]::BringWindowToTop($w)',
+      '          $focusedOnce = $true',
+      '          Start-Sleep -Milliseconds 250',
+      '        }',
+      '        [CrAuto]::WakeChromiumA11y($w)',
+      '        Start-Sleep -Milliseconds 120',
+      '        $rhs = [CrAuto]::GetRenderHosts($w)',
+      '        foreach ($rh in $rhs) {',
+      '          try {',
+      '            $rRoot = $ae::FromHandle($rh)',
+      '            if ($rRoot -and (Find-And-Trigger-InRoot $rRoot $w ([ref]$toggledDevMode) ([ref]$openedNav))) { $clicked = $true; break }',
+      '          } catch {}',
+      '        }',
+      '        if ($clicked) { break }',
+      '        $topRoot = $ae::FromHandle($w)',
+      '        if ($topRoot -and (Find-And-Trigger-InRoot $topRoot $w ([ref]$toggledDevMode) ([ref]$openedNav))) { $clicked = $true; break }',
+      '      } catch {}',
+      '    }',
+      '  }',
+      '  if (-not $clicked) { Start-Sleep -Milliseconds 400 }',
+      '}',
+      'if (-not $clicked) {',
+      '  if ($sawExtWin) { Write-Output "BTN_NOT_FOUND" } elseif ($sawWin) { Write-Output "EXT_TAB_NOT_FOUND" } else { Write-Output "NO_BROWSER_WIN" }',
+      '  exit 0',
+      '}',
+      '$dlg = [IntPtr]::Zero',
+      '$dlgDeadline = (Get-Date).AddSeconds(7)',
+      'while ((Get-Date) -lt $dlgDeadline) {',
+      '  $dlg = Get-BrowserFolderDialog',
+      '  if ($dlg -ne [IntPtr]::Zero) { break }',
+      '  Start-Sleep -Milliseconds 200',
+      '}',
+      'if ($dlg -eq [IntPtr]::Zero) { Write-Output "BTN_CLICKED_NO_DIALOG"; exit 0 }',
+      'try { [System.Windows.Forms.Clipboard]::SetText($folderPath) } catch {}',
+      'Start-Sleep -Milliseconds 250',
+      '$edit = [CrAuto]::FindFolderEdit($dlg)',
+      'if ($edit -eq [IntPtr]::Zero) { Write-Output "DIALOG_OPENED"; exit 0 }',
+      '[void][CrAuto]::SetForegroundWindow($dlg)',
+      'Start-Sleep -Milliseconds 120',
+      '$er = New-Object CrAuto+RECT',
+      'if ([CrAuto]::GetWindowRect($edit, [ref]$er)) {',
+      '  [CrAuto]::ClickAt([int](($er.Left + $er.Right) / 2), [int](($er.Top + $er.Bottom) / 2))',
+      '} else {',
+      '  [void][CrAuto]::SetFocus($edit)',
+      '}',
+      'Start-Sleep -Milliseconds 100',
+      '[CrAuto]::SendCtrlKey(0x41)',
+      'Start-Sleep -Milliseconds 60',
+      '[CrAuto]::SendCtrlKey(0x56)',
+      'Start-Sleep -Milliseconds 180',
+      '$okBtn = [CrAuto]::GetDlgItem($dlg, 1)',
+      'if ($okBtn -ne [IntPtr]::Zero) {',
+      '  [void][CrAuto]::SendMsg($okBtn, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)',
+      '} else {',
+      '  [CrAuto]::PressEnter()',
+      '}',
+      'Start-Sleep -Milliseconds 650',
+      '$stillOpen = Get-BrowserFolderDialog',
+      'if ($stillOpen -ne [IntPtr]::Zero) {',
+      '  [void][CrAuto]::SetForegroundWindow($stillOpen)',
+      '  [CrAuto]::PressEnter()',
+      '  Start-Sleep -Milliseconds 650',
+      '  $stillOpen = Get-BrowserFolderDialog',
+      '}',
+      'if ($stillOpen -eq [IntPtr]::Zero) {',
+      '  Start-Sleep -Milliseconds 350',
+      '  [CrAuto]::CloseExtensionsTabIfFocused()',
+      '  Write-Output "AUTO_LOADED"',
+      '} else {',
+      '  Write-Output "DIALOG_OPENED"',
+      '}',
+    ].join('\r\n');
+
+    let finished = false;
+    const cleanup = () => {
+      try {
+        if (fs.existsSync(psPath)) fs.unlinkSync(psPath);
+      } catch {}
+    };
+    const done = (status) => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      resolve({ autoLoadStatus: status });
+    };
+
+    try {
+      fs.writeFileSync(psPath, psScript, 'utf8');
+    } catch {
+      done('SCRIPT_ERROR');
+      return;
+    }
+
+    const extUrl = browser === 'edge' ? 'edge://extensions' : 'chrome://extensions';
+    const child = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-STA', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', psPath],
+      {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        env: {
+          ...process.env,
+          URC_EXT_FOLDER: folderPath,
+          URC_BROWSER_PROC: procName,
+          URC_EXT_URL: extUrl,
+        },
+      }
+    );
+
+    let stdout = '';
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {}
+      done('TIMEOUT');
+    }, 28000);
+
+    child.stdout.on('data', (chunk) => {
+      stdout += String(chunk || '');
+    });
+    child.on('error', () => {
+      clearTimeout(timer);
+      done('SCRIPT_ERROR');
+    });
+    child.on('close', () => {
+      clearTimeout(timer);
+      const token =
+        stdout
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .pop() || 'BTN_NOT_FOUND';
+      done(token);
+    });
+  });
+}
+
+ipcMain.handle('desktop:quick-setup-chromium-extension', async (_event, payload) => {
+  const browser = payload?.browser === 'edge' ? 'edge' : 'chrome';
+  const browserLabel = browser === 'edge' ? 'Edge' : 'Chrome';
+  const extensionsUrl = browser === 'edge' ? 'edge://extensions' : 'chrome://extensions';
+  try {
+    sendFirefoxSetupProgress(18, `Preparing ${browserLabel} extension...`);
+    const extracted = extractBundledChromiumExtension();
+    if (!extracted.ok) return extracted;
+
+    sendFirefoxSetupProgress(40, `Opening ${browserLabel}...`);
+    const exe = findInstalledChromiumExe(browser);
+    if (!exe) {
+      sendFirefoxSetupProgress(100, `${browserLabel} not detected`);
+      return {
+        ...extracted,
+        browser,
+        extensionsUrl,
+        browserLaunched: false,
+        autoLoadStatus: 'NO_BROWSER_EXE',
+      };
+    }
+
+    try {
+      const child = spawn(exe, ['--force-renderer-accessibility', extensionsUrl], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: false,
+      });
+      child.unref();
+    } catch {
+      sendFirefoxSetupProgress(100, `Could not launch ${browserLabel}`);
+      return {
+        ...extracted,
+        browser,
+        extensionsUrl,
+        browserLaunched: false,
+        autoLoadStatus: 'LAUNCH_ERROR',
+      };
+    }
+
+    try {
+      clipboard.writeText(extracted.folderPath);
+    } catch {}
+
+    sendFirefoxSetupProgress(66, `Loading into ${browserLabel}...`);
+    const { autoLoadStatus } = await autoLoadChromiumUnpackedExtension(browser, extracted.folderPath);
+
+    if (autoLoadStatus === 'AUTO_LOADED') {
+      sendFirefoxSetupProgress(92, 'Finalizing connection...');
+    } else {
+      sendFirefoxSetupProgress(100, 'Could not finish automatically');
+    }
+
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+      } catch {}
+    }
+
+    return {
+      ...extracted,
+      browser,
+      extensionsUrl,
+      browserLaunched: true,
+      autoLoadStatus,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+});
+
 ipcMain.handle('desktop:select-ser-folder', async (_event, payload) => {
   try {
     const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
@@ -1777,6 +2505,98 @@ ipcMain.handle('desktop:scan-ser-folder', async (_event, payload) => {
 });
 
 let updateInProgress = false;
+let pendingStagedUpdate = null;
+
+function cleanupStagedUpdateFile(staged) {
+  if (staged && staged.stagingExe) {
+    try {
+      if (fs.existsSync(staged.stagingExe)) fs.unlinkSync(staged.stagingExe);
+    } catch {}
+  }
+}
+
+function spawnSelfUpdateInstaller(staged) {
+  const { stagingExe, targetExe, tagName, fileSize, totalBytes, sha256 } = staged;
+
+  try {
+    fs.writeFileSync(
+      getInstalledReleaseMarkerPath(),
+      JSON.stringify({
+        tagName,
+        sha256: sha256 || null,
+        updatedAt: new Date().toISOString(),
+      }),
+      'utf8'
+    );
+  } catch {
+    // non-fatal marker write
+  }
+
+  const escapeVbs = (p) => String(p || '').replace(/[\r\n]/g, '').replace(/"/g, '""');
+  const safeSrc = escapeVbs(stagingExe);
+  const safeDst = escapeVbs(targetExe);
+  const vbsPath = path.join(os.tmpdir(), `urc_wesm_self_update_${Date.now()}.vbs`);
+  const vbsScript = [
+    'On Error Resume Next',
+    'Dim fso, sh, src, dst, i, updated, f',
+    'Set fso = CreateObject("Scripting.FileSystemObject")',
+    'Set sh = CreateObject("WScript.Shell")',
+    `src = "${safeSrc}"`,
+    `dst = "${safeDst}"`,
+    'updated = False',
+    'WScript.Sleep 800',
+    'For i = 1 To 45',
+    '  Err.Clear',
+    '  If fso.FileExists(dst) Then',
+    '    Set f = fso.GetFile(dst)',
+    '    If Err.Number = 0 Then',
+    '      If (f.Attributes And 1) = 1 Then f.Attributes = f.Attributes - 1',
+    '    End If',
+    '    Err.Clear',
+    '  End If',
+    '  fso.CopyFile src, dst, True',
+    '  If Err.Number = 0 Then',
+    '    updated = True',
+    '    Exit For',
+    '  End If',
+    '  WScript.Sleep 1000',
+    'Next',
+    'If updated Then',
+    '  Err.Clear',
+    '  fso.DeleteFile src, True',
+    '  sh.Run """" & dst & """", 1, False',
+    'End If',
+    'Err.Clear',
+    'fso.DeleteFile WScript.ScriptFullName, True',
+  ].join('\r\n');
+  const vbsBuf = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(vbsScript, 'utf16le')]);
+  fs.writeFileSync(vbsPath, vbsBuf);
+
+  sendUpdateProgress({
+    active: true,
+    tagName,
+    stage: 'installing',
+    percent: 100,
+    downloadedBytes: fileSize,
+    totalBytes: totalBytes || fileSize,
+    message: `Installing ${tagName} and restarting URC-WESM Suite...`,
+  });
+
+  const wscriptExe = process.env.SystemRoot
+    ? path.join(process.env.SystemRoot, 'System32', 'wscript.exe')
+    : 'wscript.exe';
+  const child = spawn(wscriptExe, ['//B', '//Nologo', vbsPath], {
+    detached: true,
+    windowsHide: true,
+    stdio: 'ignore',
+  });
+  child.unref();
+
+  setTimeout(() => {
+    shutdownServer();
+    app.quit();
+  }, 450);
+}
 
 function isAllowedGitHubDownloadUrl(rawUrl) {
   try {
@@ -2042,86 +2862,41 @@ ipcMain.handle('desktop:apply-update', async (_event, payload) => {
       throw new Error('Downloaded file is not a valid Windows executable.');
     }
 
+    let newSha256 = null;
     try {
-      const newSha256 = await computeFileSha256(stagingExe);
-      fs.writeFileSync(
-        getInstalledReleaseMarkerPath(),
-        JSON.stringify({
-          tagName,
-          sha256: newSha256,
-          updatedAt: new Date().toISOString(),
-        }),
-        'utf8'
-      );
+      newSha256 = await computeFileSha256(stagingExe);
     } catch {
-      // non-fatal marker write
+      // non-fatal hash compute
     }
 
-    const escapeVbs = (p) => String(p || '').replace(/[\r\n]/g, '').replace(/"/g, '""');
-    const safeSrc = escapeVbs(stagingExe);
-    const safeDst = escapeVbs(targetExe);
-    const vbsPath = path.join(os.tmpdir(), `urc_wesm_self_update_${Date.now()}.vbs`);
-    const vbsScript = [
-      'On Error Resume Next',
-      'Dim fso, sh, src, dst, i, updated, f',
-      'Set fso = CreateObject("Scripting.FileSystemObject")',
-      'Set sh = CreateObject("WScript.Shell")',
-      `src = "${safeSrc}"`,
-      `dst = "${safeDst}"`,
-      'updated = False',
-      'WScript.Sleep 800',
-      'For i = 1 To 45',
-      '  Err.Clear',
-      '  If fso.FileExists(dst) Then',
-      '    Set f = fso.GetFile(dst)',
-      '    If Err.Number = 0 Then',
-      '      If (f.Attributes And 1) = 1 Then f.Attributes = f.Attributes - 1',
-      '    End If',
-      '    Err.Clear',
-      '  End If',
-      '  fso.CopyFile src, dst, True',
-      '  If Err.Number = 0 Then',
-      '    updated = True',
-      '    Exit For',
-      '  End If',
-      '  WScript.Sleep 1000',
-      'Next',
-      'If updated Then',
-      '  Err.Clear',
-      '  fso.DeleteFile src, True',
-      '  sh.Run """" & dst & """", 1, False',
-      'End If',
-      'Err.Clear',
-      'fso.DeleteFile WScript.ScriptFullName, True',
-    ].join('\r\n');
-    const vbsBuf = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(vbsScript, 'utf16le')]);
-    fs.writeFileSync(vbsPath, vbsBuf);
-
-    sendUpdateProgress({
-      active: true,
+    const staged = {
+      stagingExe,
+      targetExe,
       tagName,
-      stage: 'installing',
-      percent: 100,
-      downloadedBytes: stat.size,
+      fileSize: stat.size,
       totalBytes: totalBytes || stat.size,
-      message: `Installing ${tagName} and restarting URC-WESM Suite...`,
-    });
+      sha256: newSha256,
+    };
 
-    const wscriptExe = process.env.SystemRoot
-      ? path.join(process.env.SystemRoot, 'System32', 'wscript.exe')
-      : 'wscript.exe';
-    const child = spawn(wscriptExe, ['//B', '//Nologo', vbsPath], {
-      detached: true,
-      windowsHide: true,
-      stdio: 'ignore',
-    });
-    child.unref();
+    if (payload?.deferRestart === true) {
+      if (pendingStagedUpdate && pendingStagedUpdate.stagingExe !== stagingExe) {
+        cleanupStagedUpdateFile(pendingStagedUpdate);
+      }
+      pendingStagedUpdate = staged;
+      sendUpdateProgress({
+        active: false,
+        tagName,
+        stage: 'ready',
+        percent: 100,
+        downloadedBytes: stat.size,
+        totalBytes: totalBytes || stat.size,
+        message: `${tagName} downloaded and ready to install.`,
+      });
+      updateInProgress = false;
+      return { ok: true, staged: true, relaunching: false };
+    }
 
-    setTimeout(() => {
-      shutdownServer();
-      app.quit();
-    }, 450);
-
+    spawnSelfUpdateInstaller(staged);
     return { ok: true, relaunching: true };
   } catch (err) {
     if (stagingExe) {
@@ -2133,6 +2908,40 @@ ipcMain.handle('desktop:apply-update', async (_event, payload) => {
     sendUpdateProgress({
       active: false,
       tagName,
+      stage: 'error',
+      percent: 0,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      message,
+    });
+    updateInProgress = false;
+    return { ok: false, error: message };
+  }
+});
+
+ipcMain.handle('desktop:install-staged-update', async () => {
+  if (updateInProgress) {
+    return { ok: false, error: 'An update is already installing.' };
+  }
+  if (!pendingStagedUpdate || !pendingStagedUpdate.stagingExe || !fs.existsSync(pendingStagedUpdate.stagingExe)) {
+    pendingStagedUpdate = null;
+    return { ok: false, error: 'Downloaded update file is no longer available. Please download again.' };
+  }
+  let staged = null;
+  try {
+    updateInProgress = true;
+    staged = pendingStagedUpdate;
+    pendingStagedUpdate = null;
+    spawnSelfUpdateInstaller(staged);
+    return { ok: true, relaunching: true };
+  } catch (err) {
+    if (staged && staged.stagingExe && fs.existsSync(staged.stagingExe)) {
+      pendingStagedUpdate = staged;
+    }
+    const message = err instanceof Error ? err.message : String(err);
+    sendUpdateProgress({
+      active: false,
+      tagName: staged?.tagName || 'latest',
       stage: 'error',
       percent: 0,
       downloadedBytes: 0,
@@ -2169,5 +2978,10 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.webContents.session.flushStorageData();
+    } catch {}
+  }
   shutdownServer();
 });

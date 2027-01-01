@@ -164,8 +164,7 @@ export const LAYOUT_PROFILES: Record<string, LayoutProfile> = {
     historyTitle: ORIGINAL_TEXT.historyTitle,
     activityTitle: ORIGINAL_TEXT.activityTitle,
     shell: 'right-sidebar',
-    buttonStyle:
-      'rounded-sm border-2 border-b-4 transition-all hover:brightness-110 active:translate-y-0.5 active:border-b-2',
+    buttonStyle: 'btn-3d rounded-sm border-2',
     historyIcon: DatabaseBackup,
     activityIcon: Terminal,
     modules: [
@@ -184,7 +183,7 @@ export const LAYOUT_PROFILES: Record<string, LayoutProfile> = {
     historyTitle: ORIGINAL_TEXT.historyTitle,
     activityTitle: ORIGINAL_TEXT.activityTitle,
     shell: 'top-executive',
-    buttonStyle: 'rounded-lg border transition-colors hover:bg-white/5 active:scale-[0.99]',
+    buttonStyle: 'btn-3d rounded-lg border',
     historyIcon: BookOpen,
     activityIcon: TrendingUp,
     modules: [
@@ -203,7 +202,7 @@ export const LAYOUT_PROFILES: Record<string, LayoutProfile> = {
     historyTitle: ORIGINAL_TEXT.historyTitle,
     activityTitle: ORIGINAL_TEXT.activityTitle,
     shell: 'icon-rail',
-    buttonStyle: 'rounded-none border transition-colors hover:brightness-110 active:opacity-90',
+    buttonStyle: 'btn-3d rounded-none border',
     historyIcon: Table2,
     activityIcon: LineChart,
     modules: [
@@ -222,8 +221,7 @@ export const LAYOUT_PROFILES: Record<string, LayoutProfile> = {
     historyTitle: ORIGINAL_TEXT.historyTitle,
     activityTitle: ORIGINAL_TEXT.activityTitle,
     shell: 'plant-asymmetric',
-    buttonStyle:
-      'rounded-xl border border-b-[3px] shadow-md transition-transform hover:-translate-y-0.5 active:translate-y-0.5',
+    buttonStyle: 'btn-3d rounded-xl border',
     historyIcon: Layers,
     activityIcon: Flame,
     modules: [
@@ -242,8 +240,7 @@ export const LAYOUT_PROFILES: Record<string, LayoutProfile> = {
     historyTitle: ORIGINAL_TEXT.historyTitle,
     activityTitle: ORIGINAL_TEXT.activityTitle,
     shell: 'split-screen',
-    buttonStyle:
-      'rounded-xl border shadow-sm transition-all hover:brightness-105 active:scale-[0.99]',
+    buttonStyle: 'btn-3d rounded-xl border',
     historyIcon: ClipboardList,
     activityIcon: PieChart,
     modules: [
@@ -262,8 +259,7 @@ export const LAYOUT_PROFILES: Record<string, LayoutProfile> = {
     historyTitle: ORIGINAL_TEXT.historyTitle,
     activityTitle: ORIGINAL_TEXT.activityTitle,
     shell: 'top-console',
-    buttonStyle:
-      'rounded-xl border shadow-md transition-all hover:-translate-y-0.5 hover:brightness-110 active:translate-y-0',
+    buttonStyle: 'btn-3d rounded-xl border',
     historyIcon: HardDrive,
     activityIcon: Radar,
     modules: [
@@ -282,8 +278,7 @@ export const LAYOUT_PROFILES: Record<string, LayoutProfile> = {
     historyTitle: ORIGINAL_TEXT.historyTitle,
     activityTitle: ORIGINAL_TEXT.activityTitle,
     shell: 'bottom-dock',
-    buttonStyle:
-      'rounded-md border border-b-2 shadow-xs transition-all hover:brightness-110 active:translate-y-px',
+    buttonStyle: 'btn-3d rounded-md border',
     historyIcon: ScrollText,
     activityIcon: BellRing,
     modules: [
@@ -302,8 +297,7 @@ export const LAYOUT_PROFILES: Record<string, LayoutProfile> = {
     historyTitle: ORIGINAL_TEXT.historyTitle,
     activityTitle: ORIGINAL_TEXT.activityTitle,
     shell: 'floating-glass',
-    buttonStyle:
-      'rounded-2xl border backdrop-blur-md shadow-lg transition-all hover:scale-[1.01] hover:brightness-110 active:scale-[0.99]',
+    buttonStyle: 'btn-3d rounded-2xl border backdrop-blur-md',
     historyIcon: NotebookPen,
     activityIcon: Workflow,
     modules: [
@@ -322,7 +316,7 @@ export const LAYOUT_PROFILES: Record<string, LayoutProfile> = {
     historyTitle: ORIGINAL_TEXT.historyTitle,
     activityTitle: ORIGINAL_TEXT.activityTitle,
     shell: 'audit-masthead',
-    buttonStyle: 'rounded-lg border-2 transition-colors hover:brightness-110 active:scale-[0.99]',
+    buttonStyle: 'btn-3d rounded-lg border-2',
     historyIcon: FileCheck2,
     activityIcon: Scale,
     modules: [
@@ -461,8 +455,8 @@ export const DashboardLayouts: React.FC<DashboardLayoutsProps> = ({
           <button
             type="button"
             onClick={onClearHistory}
-            className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold hover:underline whitespace-nowrap"
-            style={{ color: 'var(--theme-sub)' }}
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold hover:bg-white/10 whitespace-nowrap"
+            style={{ backgroundColor: 'var(--theme-input)', borderColor: 'var(--theme-border)', color: 'var(--theme-sub)' }}
           >
             <Trash2 className="h-3 w-3" />
             Clear
@@ -933,8 +927,8 @@ export const DashboardLayouts: React.FC<DashboardLayoutsProps> = ({
                 <button
                   type="button"
                   onClick={onResetTodayCount}
-                  className="ml-1 inline-flex items-center gap-1 text-[11px] font-semibold hover:underline whitespace-nowrap"
-                  style={{ color: 'var(--theme-sub)' }}
+                  className="ml-1 inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-semibold hover:bg-white/10 whitespace-nowrap"
+                  style={{ backgroundColor: 'var(--theme-input)', borderColor: 'var(--theme-border)', color: 'var(--theme-sub)' }}
                 >
                   <RotateCcw className="h-3 w-3" />
                   Reset

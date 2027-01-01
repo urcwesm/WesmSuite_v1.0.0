@@ -1,13 +1,13 @@
 /* global browser */
 'use strict';
 
-const EXTENSION_VERSION = '1.9.21';
+const EXTENSION_VERSION = '1.9.33';
 const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:47821';
 const MPI_TITLE_RE = /-\s*MPI\s*-/i;
 const MPI_URL_RE = /iemop\.ph/i;
 const UPLOAD_POPUP_RE = /Upload\s*(&|and)\s*Submit/i;
 const POLL_INTERVAL_MS = 1200;
-const DEFAULT_KEEP_ALIVE_INTERVAL_MS = 60000;
+const DEFAULT_KEEP_ALIVE_INTERVAL_MS = 300000;
 
 let pollTimer = null;
 let isPolling = false;
@@ -830,7 +830,7 @@ async function tryBackgroundComplianceFetch(targetDateStr = '', targetTimeStr = 
 async function processScrapeJob(scrapeJob) {
   if (!scrapeJob || !scrapeJob.jobId) return;
   if (isScrapingData) {
-    if (Date.now() - scrapeStartedAt < 18000) return;
+    if (Date.now() - scrapeStartedAt < 32000) return;
     isScrapingData = false;
   }
   isScrapingData = true;
@@ -911,11 +911,17 @@ async function processScrapeJob(scrapeJob) {
       let prepRes = await sendToTab(chosenTab.id, {
         type: 'URC_PREPARE_NOMINATION_VIEW',
         targetDate: scrapeJob.targetDate || '',
-      });
+      }, 29000);
 
-      // If clicking Bid/Offer or changing the Date/Nominations caused a full page reload,
-      // wait for tab completion and re-run cleanly (up to 2 reload cycles).
-      for (let retry = 0; retry < 2 && (!prepRes || !prepRes.ok); retry++) {
+      // If clicking Bid/Offer or changing the Date/Nominations caused a full page reload or
+      // the controls weren't ready yet, wait for tab completion and re-run cleanly (up to 2 retries).
+      const shouldRetryPrep = (res) => {
+        if (!res || !res.ok) return true;
+        if (res.loginRequired) return false;
+        if (res.errorCode === 'date_not_available') return false;
+        return !res.dateMatched || !res.nominationFound;
+      };
+      for (let retry = 0; retry < 2 && shouldRetryPrep(prepRes); retry++) {
         const reloadDeadline = Date.now() + 8000;
         while (Date.now() < reloadDeadline) {
           await new Promise((r) => setTimeout(r, 350));
@@ -931,7 +937,7 @@ async function processScrapeJob(scrapeJob) {
         prepRes = await sendToTab(chosenTab.id, {
           type: 'URC_PREPARE_NOMINATION_VIEW',
           targetDate: scrapeJob.targetDate || '',
-        });
+        }, 29000);
       }
 
       let windowBounds = undefined;
@@ -964,8 +970,13 @@ async function processScrapeJob(scrapeJob) {
         loginRequired: Boolean(prepRes && prepRes.loginRequired),
         switchedBidOffer: Boolean(prepRes && prepRes.switchedBidOffer),
         appliedDate: prepRes && typeof prepRes.dateApplied === 'string' ? prepRes.dateApplied : '',
+        actualDate: prepRes && typeof prepRes.actualDate === 'string' ? prepRes.actualDate : '',
+        dateMatched: Boolean(prepRes && prepRes.dateMatched),
         switchedNomination: Boolean(prepRes && prepRes.switchedNomination),
         nominationFound: Boolean(prepRes && prepRes.nominationFound),
+        nominationSelected: Boolean(prepRes && prepRes.nominationSelected),
+        errorCode: prepRes && typeof prepRes.errorCode === 'string' ? prepRes.errorCode : '',
+        message: prepRes && typeof prepRes.message === 'string' ? prepRes.message : '',
         method: prepRes && typeof prepRes.method === 'string' ? prepRes.method : '',
         windowBounds,
         capturedAt: new Date().toISOString(),
@@ -1153,6 +1164,7 @@ async function pollBridgeOnce() {
 
     const data = await postJson(`${state.bridgeUrl}/api/mpi-bridge/heartbeat`, {
       version: EXTENSION_VERSION,
+      browserKind: 'firefox',
       mpiTabOpen: state.mpiTabOpen,
       tabTitle: state.mpiTabTitle,
       tabUrl: mpiTab && mpiTab.url ? mpiTab.url : '',
@@ -1224,7 +1236,7 @@ async function runKeepAliveAcrossMpiTabs(existingTabs) {
       if (res.loginRequired) anyLoginRequired = true;
       if (res.serverHit) {
         anyServerHit = true;
-        if (!bestMethod || res.method === 'xhr+refresh_btn' || (res.method && !bestMethod.includes('xhr'))) {
+        if (!bestMethod || res.method === 'refresh_current_display') {
           bestMethod = res.method || bestMethod;
         }
       }
@@ -1375,7 +1387,7 @@ browser.runtime.onMessage.addListener((msg) => {
             ok: false,
             title: tab.title,
             url: tab.url || '',
-            error: 'Refresh this tab once to load v1.9.21.',
+            error: 'Refresh this tab once to load v1.9.33.',
           });
         }
       }

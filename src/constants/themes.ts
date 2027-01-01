@@ -1,6 +1,6 @@
 import { AppSettings, ThemeDefinition } from '../types/wesm';
 
-export const APP_DEFAULT_VERSION = '1.0.8';
+export const APP_DEFAULT_VERSION = '1.0.10';
 
 export const THEME_BANK: Record<string, ThemeDefinition> = {
   'Cyber Studio (Dark)': {
@@ -217,98 +217,140 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   showActivityPanel: true,
 };
 
-export const RELEASE_HISTORY = [
+export interface ReleaseHistoryItem {
+  version: string;
+  date: string;
+  title: string;
+  notes?: string[];
+  entries?: { date: string; notes: string[] }[];
+}
+
+export const RELEASE_HISTORY: ReleaseHistoryItem[] = [
+  {
+    version: 'v1.0.10',
+    date: 'January 1, 2027',
+    title: 'SER Initial/Final Flow, Nested Folders, 3D Buttons & Collapsible Panels',
+    entries: [
+      {
+        date: 'January 1, 2027',
+        notes: [
+          'Updated Option 2 (SER) save path to Generated Significant Report\\<mmddyyyy>\\<unit1|unit2|both>\\.',
+          'Moved generated file lists into the left panel as a compact, collapsible Generated Files button in both Option 2 and Option 3 (filename-only, small text).',
+          'Option 2 now saves all generated filenames across reports and restarts, with a Clear button to wipe the list.',
+          'Added a collapse/expand toggle button for Saved SER Reports in Option 2.',
+          'Added a Cancel button to the Duplicate File Detected dialog.',
+        ],
+      },
+      {
+        date: 'December 30, 2026',
+        notes: [
+          'Applied consistent 3D bulging buttons across all layouts, modules, header controls, and modals.',
+          'Added looping 24-hour Start & End time pickers in Option 2 (SER) with mouse-wheel scroll, up/down click buttons, and keyboard arrow wrap (00–23 and 00–59).',
+          'Added Option 2 Initial Report & Final Report two-stage workflow (with optional Resumption Excel in Initial Report) and remembered "Use Now" / "Leave Blank" preference across sessions.',
+          'Bundled the 6-step annotated "how to setup extension" guide directly into Option 4 Help for offline and standalone .exe builds.',
+        ],
+      },
+    ],
+  },
+  {
+    version: 'v1.0.9',
+    date: 'December 30, 2026',
+    title: 'Exact Screenshot Date Matching & Simplified Help Guide',
+    notes: [
+      'Fixed Option 4 Daily and Day Ahead Nomination screenshots by matching the exact Bid List table (Status, Start, Type, Resource, Bid ID, Ramp, EN, Submission Source) including split fixed-header grids (Bridge v1.9.33).',
+      'Strictly matches the app Forecast Date against the Start column (preferring Valid status) before opening Nominations and capturing, with matched-row confirmation and diagnostics.',
+      'Fixed false-positive selected-row/tab checks, duplicate click dispatch, and stray fallback clicks during screenshot preparation (Bridge v1.9.30–v1.9.32).',
+      'Added glued date format support (e.g., 30DEC2026) and extended screenshot preparation timeouts so slow MPI refreshes finish cleanly.',
+      'Cleared built-in Option 4 Help guides and redesigned the Help panel with a simpler, beginner-friendly layout for custom step-by-step guides and screenshots.',
+      'Updated both Firefox and Chrome/Edge MPI Bridge extensions to v1.9.33.',
+    ],
+  },
   {
     version: 'v1.0.8',
-    date: 'December 27, 2026',
-    title: 'Autonomous MPI Keep-Alive, Excel Ctrl+V Paste, Screenshot Fix & Steady 3D Buttons',
-    notes: [
-      'Autonomous MPI Keep-Alive (Bridge v1.9.21): Moved the 60-second Keep-Alive loop into the Firefox background extension so it keeps every open MPI tab active even when minimized or away from Option 4, hardened same-origin XHR pings across child frames (checking for expired login HTML), and added an ON (Login MPI) indicator when re-login is needed.',
-      'Option 4 Excel Ctrl+V Paste (0–20 MW) & Screenshot Fix (Bridge v1.9.20): Enabled direct Ctrl+V pasting of numeric values (0–20 MW) from Excel with native Electron clipboard fallback (no Paste button or right-click menu), aligned XML export validation to 20 MW, and fixed Screenshot accidentally clicking the Filter button instead of the safe Refresh control.',
-      'Option 4 Floating Menu & Non-Shifting 3D Buttons: Detached the Option 4 Menu dropdown into a viewport-clamped portal so opening it never triggers scrollbars or shifts the panel, and updated 3D button press animations to use transform and shadow instead of changing border thickness so pressing buttons never moves the surrounding UI.',
+    date: 'December 28, 2026',
+    title: 'Multi-Browser Bridge, Background Updates & Keep-Alive',
+    entries: [
+      {
+        date: 'December 28, 2026',
+        notes: [
+          'Added Chrome/Edge MV3 bridge (v1.9.22), strict browser selector, hidden extension storage, and browser-matched messages.',
+          'Simplified Keep-Alive to Refresh Current Display every 5 min and fixed the missing Windows taskbar icon.',
+          'Removed the update release notes box, enabled non-blocking background updates with Restart & Install, and made Settings Layouts/Colors collapsible.',
+          'Saved Option 3 Day 1–7 textbox values across restarts and hid Close Settings inside sub-panels.',
+          'Smoothed Compliance Graph curves and added continuous red/green Probable Breach Flag (Y/N) highlights between intervals.',
+        ],
+      },
+      {
+        date: 'December 27, 2026',
+        notes: [
+          'Moved Keep-Alive into the background extension (v1.9.21) with login-needed detection.',
+          'Added direct Excel Ctrl+V paste (0–20 MW) and fixed Screenshot button targeting (v1.9.20).',
+          'Made the Option 4 Menu a floating portal and prevented 3D buttons from shifting the layout.',
+        ],
+      },
     ],
   },
   {
     version: 'v1.0.7',
     date: 'December 26, 2026',
-    title: 'Option 4 Upload & Attach Reliability, Auto-Updating Dates & Upgraded Keep-Alive',
+    title: 'Upload Reliability & Auto-Updating Dates',
     notes: [
-      'Upgraded MPI Keep-Alive (Bridge v1.9.19): Shortened Keep-Alive interval to 90 seconds, checked all open MPI tabs instead of stopping on passive activity, matched icon-only Refresh/Reload/Retrieve/Search toolbar controls, and added a silent page-world same-origin XHR GET fallback (with cooldown protection) to prevent session timeouts without triggering certificate popups.',
-      'Option 4 Upload & XML Attach Reliability (Bridge v1.9.17–v1.9.18): Added Excel COM busy-error retries and popup watcher hardening, prevented heartbeat/scrape collisions during uploads, added dialog-aware file input scoring, Firefox Xray compartment attachment fallbacks, candidate input retries, and clearer attach error reporting.',
-      'Auto-Updating Date Pickers & Cleaner Layout: Option 4 Daily Nomination and Day Ahead Nomination date pickers now initialize to today/tomorrow on startup and automatically roll forward when the calendar day changes while the app stays open, and the unused Time Slider bar was removed.',
+      'Improved MPI Keep-Alive (v1.9.19) and Excel/XML upload attach retries (v1.9.17–v1.9.18).',
+      'Added auto-rolling Daily/Day-Ahead date pickers and removed the unused Time Slider.',
     ],
   },
   {
     version: 'v1.0.6',
     date: 'December 25, 2026',
-    title: 'Option 4 Resize Clamping, Movable Compliance Window, Keep-Alive & MPI Screenshot',
+    title: 'Resize Handles, Compliance Pop-Out & Screenshot',
     notes: [
-      'Option 4 Expand-Mode Drag Resize: Added drag-resize handles in Expand mode only to adjust the Cell grid width and the Schedule Blocks, Real-Time Clock, and RTD Dispatch Timer panels. Text and controls stretch/compress proportionally, resizing the bottom handle updates only the last visible panel, enlarging top panels stays clamped inside the Cell grid height, custom sizes persist across sessions, and double-clicking any handle resets it.',
-      'Detached Compliance Intervals Pop-Out Window: Converted Compliance Intervals inside Compliance Graph into a button that opens a standalone movable window (draggable anywhere across the desktop and outside the main app on multi-monitor setups) with Flag | Counter columns separated by vertical lines under both Compliance Counter and Probation.',
-      'MPI Bid/Offer Screenshot & Dual-Monitor Support (Bridge v1.9.16): Added a Screenshot button in Daily Nomination (saving HH.MM.png to SCREENSHOT\\CHANGE NOMINATION\\MMDDYYYY) and Day Ahead Nomination (saving DAYAHEAD NOMINATION.png to SCREENSHOT\\DAYAHEAD NOMINATION\\MMDDYYYY), auto-renaming duplicate files. Firefox Bridge automatically focuses the MPI window, opens Bid/Offer, selects your Forecast Date inside the Date Panel, clicks the Nomination tab directly below the Date Panel, and captures whichever monitor displays Firefox.',
-      'Option 4 Panel View & Silent Keep-Alive: Grouped Schedule Blocks, Real-Time Clock, and RTD Dispatch Timer switches under Menu → Panel View, added a silent session-scoped MPI Keep-Alive switch (always OFF at startup), and displayed Output Folder as inline read-only text on the Main Dashboard.',
+      'Added Expand-mode drag resize handles, detached movable Compliance Intervals window, and Panel View toggles.',
+      'Added Bid/Offer Screenshot capture (v1.9.16) with dual-monitor support and silent Keep-Alive switch.',
     ],
   },
   {
     version: 'v1.0.5',
     date: 'December 24, 2026',
-    title: 'Collapsible Sidebar, Panel Toggles, Persistence Fix & Option 4 Menu',
+    title: 'Sidebar, Panel Toggles & Persistence Fix',
     notes: [
-      'Persistent Desktop Storage Fix: Changed the embedded desktop server from a random port to a fixed local port (47820, with automatic retry/fallback) and flushed checklist updates immediately on click and before close—fixing Checklist, left panel state, settings, and report history resetting on every app restart. Daily checklist items still reset on a new calendar day, and Weekly Event Report resets each new Tuesday week.',
-      'Collapsible Left Panel (Classic Desktop Suite): Added a fixed 3-line Menu toggle button in the Main Dashboard header bar that smoothly slides the left panel (Reports Today, Live Clock, Report Checklist, Output Folder, Close Application, and Settings) open and closed with no X button in Classic Desktop Suite (layout_1). The app icon stays fixed inside the expanded left sidebar beside the brand title, and the open/collapsed state is remembered across restarts. Options 1–3 follow the same saved state—hiding their left panel and moving Back to Dashboard plus the module title into the top header when collapsed, while keeping the 3-line toggle button on the Main Dashboard only.',
-      'Dashboard Panel Alignment & Visibility Toggles: Aligned Recent Generated Reports and Session Activity Log in Classic Desktop Suite to the exact 2-column width and spacing of the report module cards above, and added a Dashboard Panels section in Settings with persistent toggles to show or hide Report Checklist, Live Clock, Recent Generated Reports, and Session Activity Log across all layouts.',
-      'Option 4 Collapsible Menu, Warning Banner & Reset Default: Added a 3-line Menu button on the left beside Daily Nomination (outside the tabs and visible on both tabs) with no status dot indicator. RTD Dispatch Timer toggle, Compliance Graph, Firefox Setup, and Reset Default (resets Option 4 only) are accessible on both tabs, while the RTD Dispatch Timer panel displays only on Daily Nomination. Added a warning banner instructing users to open Menu → Firefox Setup whenever the Firefox extension is not loaded.',
-      'Firefox MPI Bridge v1.9.12 First-Load Compliance Fix: Guarded against login/session-error pages, removed aggressive double-clicking during tab switching, added a calm settle wait after opening Compliance, and read passively after full-page reloads so opening Compliance Graph on a fresh MPI tab no longer triggers a "Login Session Error" alert.',
+      'Fixed desktop settings/checklist resetting on restart using a fixed local port.',
+      'Added collapsible left sidebar, dashboard panel visibility toggles, Option 4 Menu, and first-load Compliance fix (v1.9.12).',
     ],
   },
   {
     version: 'v1.0.4',
     date: 'December 23, 2026',
-    title: 'Proportional Compliance Graph, Date Picker Fix & Settings Polish',
+    title: 'Compliance Scaling & Theme Polish',
     notes: [
-      'Proportional Compliance Graph Scaling: Adjusted Compliance Graph Y-axis scaling to match the generator\'s operating capacity (0–22 MW default with clean round MW ticks and a 6 MW minimum span in Auto Fit mode) so small MW variations appear realistic and proportionate.',
-      'Date Picker Icon Visibility Fix: Added theme-aware color-scheme and high-contrast calendar picker icon styling across all modules (Options 1–4) so date picker icons and popups stay clearly visible on both dark and light themes.',
-      'Settings 3D Bulging Button Animation: Matched Settings panel buttons to the Dashboard using 3D bulging bevels, shadows, active press feedback, and animated hover indicators.',
-      'Option 4 Persistence & Defaults: Persisted all Option 4 settings across reloads—including grids, active tab, RTD Dispatch Timer toggle, mode, sound, Compliance Graph Auto Fit, range, and auto-refresh. Defaulted RTD Timer to ON · Exact · Sound ON and Compliance Graph to Auto Fit OFF.',
+      'Adjusted proportional Compliance Graph Y-axis scaling and fixed dark/light date picker icons.',
+      'Added 3D Settings buttons and persisted all Option 4 settings and defaults.',
     ],
   },
   {
     version: 'v1.0.3',
     date: 'December 22, 2026',
-    title: '1-Click Firefox Setup, Flat XML Exports, Close App Button & RTD Sound Alerts',
+    title: '1-Click Setup, Flat XML & RTD Alerts',
     notes: [
-      'Close Application Button & Rectangular Settings Options: Added a dedicated red "Close Application" button directly above Settings in the sidebar and navigation headers across all layouts to exit the app, and restyled the main Settings panel options into rectangular cards with smooth circular rounded edges.',
-      'Flat XML File Exports: Exported XML files now save directly as flat files inside "GENERATED FILES\\Generated XML" without creating extra nested folders per export.',
-      '1-Click Firefox Setup with Progress Bar: Replaced manual extension-loading steps with a single 1-Click Firefox Setup button and a clean live progress bar (automatically loads the bridge, closes the temporary Firefox tab, and returns focus to the app without popping up File Explorer or showing technical steps).',
-      'Live Firefox Connection Indicators: The Firefox Setup button now turns green and reads "Firefox Connected" (or amber if the MPI tab is not open yet), paired with live green / amber / red status dots in the status bar and setup dialog. Clicking "Connected — Refresh Status" checks connection silently without reopening Firefox.',
-      'RTD Dispatch Timer Notification Sound: Added a saved Sound On / Muted toggle and a dedicated Bell test button beside +3 Intv / Exact using a louder built-in WAV chime with an awaited Web Audio fallback, gesture unlocking, and desktop autoplay support.',
-      'Compliance Tab Auto-Switch Fix: Fixed the local bridge server dropping the switch-to-Compliance command, selected Date, Market End Time, and switching diagnostics between the app and Firefox so automatic tab switching works reliably end-to-end.',
-      'Option 4 Grid & Compliance Table Polish: Added click-and-drag cell selection with Ctrl+C / Cmd+C copying, switched grid cell numbers to crisp open-zero tabular numerals so 0 no longer looks like 8, removed the Compliance Graph button from Day-Ahead Nomination, and removed the Non-Compliance and Probation columns from the Compliance Graph table.',
+      'Added 1-Click Firefox setup with progress bar, live status indicators, and Close Application button.',
+      'Switched to flat XML exports, added RTD Dispatch sound alerts, and fixed Compliance auto-switching.',
     ],
   },
   {
     version: 'v1.0.2',
     date: 'December 21, 2026',
-    title: 'Nomination Updater, RTD Dispatch Timer & 10 Unique Theme Layouts',
+    title: 'Nomination Updater, RTD Timer & Layouts',
     notes: [
-      'Option 4 Renamed & Simple RTD Dispatch Timer: Renamed Option 4 to Nomination Updater, enlarged the Compressed Schedule Blocks panel, and added an always-active RTD Dispatch Timer on Daily Nomination showing the exact increase/decrease time, countdown, a +3 Intv vs Exact timing toggle, idle state, and clean export-change alert popups.',
-      'Firefox MPI Auto-Tab, Upload Bid & Live Compliance Graph: Upgraded the Firefox bridge (v1.9.11) with reliable native tab switching so Upload File jumps to Bid/Offer (stopping safely before Submit) and Compliance Graph jumps to Compliance and keeps it there (zero hidden iframes, zero background fetches, zero popups, preferring real - MPI - tabs and dedicated open views).',
-      '10 Unique Dashboard & Option Layouts: Redesigned all 10 Layout Designs across both the Dashboard and Options 1–4 with distinct navigation shells, buttons, cards, and inputs while keeping original module labels and preview cards.',
-      'UI Layout, Hover & Icon Fixes: Eliminated overlapping/clipped textboxes and buttons across all 10 layouts, restored the 3D button hover lift-and-enlarge animation, and enlarged button icons across Dashboard cards and Settings.',
-      'Maximize Fullscreen & Click-Drag Resize: Added a Maximize/Restore button that fills the screen and proportionally stretches the entire interface, enabled click-and-drag window resizing from edges or the bottom-right corner grip, and upgraded the Firefox MPI Bridge with automatic tab re-injection and stall recovery.',
-      'Larger EXE Icon, Taskbar Pinning & WER Folder Naming: Updated the app emblem to fill the icon canvas cleanly with a multi-resolution Windows .ico (16x16 to 256x256), embedded the icon and URC-WESM Suite metadata directly into both the portable wrapper and inner desktop executable so pinning to the Windows Taskbar keeps the URC icon, and changed the Weekly Event Report output folder name to "WEEK <Week No.>".',
+      'Renamed Option 4 to Nomination Updater with RTD Dispatch Timer and live MPI tab switching (v1.9.11).',
+      'Redesigned 10 layouts, added fullscreen maximize/drag resize, updated EXE icon, and fixed WER folder naming.',
     ],
   },
   {
     version: 'v1.0.1',
     date: 'December 20, 2026',
-    title: 'UI Polish, Smart Saving & PDF Improvements',
+    title: 'UI Polish, Smart Saving & PDF Flow',
     notes: [
-      'Cleaner Dashboard & Settings: Redesigned Settings into a compact 2x2 circular 3D icon menu, removed the Allow Update Prompts toggle and duplicate Settings red dot, removed "OPTION" labels and numbers from dashboard cards, removed Save buttons from Recent Generated Reports, and removed the URC header banner in History.',
-      'Sidebar & Notifications: Added Live 24-Hr Clock & WER Week, daily/weekly Report Checklist (Dayahead Nomination, DCS/OCC Submission, and Tuesdays-only WER), Active Output Folder display, and a Notification Bell beside Minimize linking to Updates.',
-      'Smart Output & Folder Duplicates: Defaulted output to Desktop\\GENERATED FILES, remembered folders/files/e-Signatures across sessions, and added folder-level duplicate handling with Rename Folder (creates a separate folder) or Overwrite Folder.',
-      'Smoother PDF Workflow & Fixes: Replaced Excel\'s "Publishing..." popup with an animated loading progress overlay, added a post-generation PDF preview prompt (View or Skip, with multi-PDF tabs), used client-side sheet previews, prevented GitHub rate-limit errors, and fixed the "a.toHex is not a function" PDF error.',
-      'Option 4 PS1 Parity (Desktop .exe): Added 1-click Firefox calibration, Working - MPI - Upload File attach (stopping safely before Submit), Registry Option4TemplateRaw macro Export XML to Generated XML, and 19.7 MW limits.',
+      'Added live clock, report checklist, notification bell, remembered folders/signatures, and duplicate folder handling.',
+      'Added PDF preview prompt, progress overlay, rate-limit protection, and Option 4 desktop calibration.',
     ],
   },
   {
@@ -316,11 +358,8 @@ export const RELEASE_HISTORY = [
     date: 'December 19, 2026',
     title: 'Initial Web & Desktop Release',
     notes: [
-      'Built the 4-module WESM Operations Suite (Daily Logsheet, Significant Event Report, Weekly Event Report, and NMMS Nomination Uploader) with dedicated option views and Back to Dashboard navigation.',
-      'Implemented template-accurate SER and WER Excel & A4 PDF export directly from the official workbooks with transparent e-Signature placement, embedded logos, and adaptive cell text fitting.',
-      'Updated Option 2 email spacing and added Outlook Web Compose (mailtouri) pre-fill for TO, CC, Subject, and Body with automatic staging of all 4 SER/WER attachments to the Downloads tray.',
-      'Built the compact Option 4 24x12 5-minute interval grid with Excel Ctrl+V multi-cell paste, Daily & Day-Ahead tabs, block compression, and NMMS Forecast XML export.',
-      'Added 10 Layout Designs, 8 Color Themes, Output Folder direct export, and GitHub Releases update detection (urcwesm/WesmSuite_v1.0.0) with a Settings red update indicator and manual Allow Update approval.',
+      'Launched 4-module WESM suite with template-accurate SER/WER Excel & PDF exports and Outlook email compose.',
+      'Added Option 4 24x12 grid, XML export, 10 layouts, 8 themes, and GitHub Releases updater.',
     ],
   },
 ];

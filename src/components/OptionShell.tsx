@@ -13,6 +13,8 @@ interface OptionShellProps {
   onBack: () => void;
   /** Optional summary block placed inside sidebars, top utility ribbon, or bottom dock */
   asideMeta?: React.ReactNode;
+  /** Optional scrollable content rendered inside sidebar panels below the Back button */
+  asideContent?: React.ReactNode;
   /** Keeps wide horizontal canvas free for the Option 4 24x12 interval grid */
   preserveWideCanvas?: boolean;
   /** Optional class override for the scrollable content body */
@@ -29,6 +31,7 @@ export const OptionShell: React.FC<OptionShellProps> = ({
   windowControls,
   onBack,
   asideMeta,
+  asideContent,
   preserveWideCanvas = false,
   bodyClassName,
   children,
@@ -171,7 +174,9 @@ export const OptionShell: React.FC<OptionShellProps> = ({
 
     const rawSidebarEl = (
       <aside
-        className={`${optStyle.sidebarClass} ${
+        className={`${optStyle.sidebarClass} min-h-0 ${
+          asideContent ? 'max-h-[46vh] lg:max-h-none lg:h-full overflow-hidden' : ''
+        } ${
           isCollapsibleLeft
             ? `h-full transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                 leftPanelOpen ? 'translate-x-0' : '-translate-x-full'
@@ -180,7 +185,7 @@ export const OptionShell: React.FC<OptionShellProps> = ({
         }`}
         style={{ backgroundColor: sidebarBg, borderColor }}
       >
-        <div className="app-drag-region flex items-start gap-3">
+        <div className="app-drag-region flex shrink-0 items-start gap-3">
           <div
             className={optStyle.accentBadgeClass}
             style={{ backgroundColor: accentColor }}
@@ -205,15 +210,21 @@ export const OptionShell: React.FC<OptionShellProps> = ({
         <button
           type="button"
           onClick={onBack}
-          className={`${optStyle.backBtnClass} w-full`}
+          className={`${optStyle.backBtnClass} w-full shrink-0`}
         >
           <ArrowLeft className="h-3.5 w-3.5" />
           Back to Dashboard
         </button>
 
+        {asideContent && (
+          <div className="min-h-0 flex-1 overflow-y-auto px-0.5 py-1 space-y-2">
+            {asideContent}
+          </div>
+        )}
+
         {asideMeta && (
           <div
-            className="mt-auto pt-3 border-t text-xs space-y-2"
+            className="mt-auto shrink-0 pt-3 border-t text-xs space-y-2"
             style={{ borderColor, color: 'var(--theme-sub)' }}
           >
             {asideMeta}

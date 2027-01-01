@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>URC-WESM MPI Bridge</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="card">
+      <div class="header">
+        <h1>URC-WESM MPI Bridge v1.9.33</h1>
+        <span class="sub">Chrome &amp; Edge · Manifest V3</span>
+      </div>
+
+      <div class="status-grid">
+        <div class="status-row">
+          <span>Desktop App</span>
+          <strong id="appStatus" class="badge off">Checking...</strong>
+        </div>
+        <div class="status-row">
+          <span>MPI Tab (- MPI -)</span>
+          <strong id="tabStatus" class="badge warn">Checking...</strong>
+        </div>
+        <div class="status-row">
+          <span>Bid/Offer Tab</span>
+          <strong id="bidTabStatus" class="badge off">Auto</strong>
+        </div>
+        <div class="status-row">
+          <span>Upload Bid Icon</span>
+          <strong id="selectorStatus" class="badge off">Auto</strong>
+        </div>
+      </div>
+
+      <p id="lastMsg" class="note">Waiting for URC-WESM Suite...</p>
+
+      <div class="field">
+        <label for="bridgeUrl">Local Bridge URL</label>
+        <div class="input-row">
+          <input id="bridgeUrl" type="text" placeholder="http://127.0.0.1:47821" />
+          <button id="saveUrlBtn" type="button">Save</button>
+        </div>
+      </div>
+
+      <div class="actions">
+        <div class="actions row">
+          <button id="pickBidTabBtn" type="button">Pick Bid/Offer Tab</button>
+          <button id="pickBtn" type="button">Pick Upload Icon</button>
+        </div>
+        <button id="inspectBtn" type="button" class="secondary">Copy MPI Selectors (Debug)</button>
+        <button id="testBtn" type="button" class="secondary">Test Click Upload Icon</button>
+        <button id="clearBtn" type="button" class="secondary">Reset Saved Pickers to Auto</button>
+      </div>
+    </div>
+    <script src="browser-polyfill.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>

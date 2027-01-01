@@ -2,7 +2,7 @@
 'use strict';
 
 (function () {
-  const CONTENT_VERSION = '1.9.21';
+  const CONTENT_VERSION = '1.9.33';
   if (window.__urcWesmMpiBridgeLoaded && window.__urcWesmMpiBridgeVersion === CONTENT_VERSION) {
     return;
   }
@@ -36,6 +36,22 @@
   const EXCLUDE_HINT_RE = /\bdownload\b|\bexport\b|\bsubmit\b|\blogout\b|\bdelete\b|\bclear\b|\bcancel\b|\bclose\b/i;
 
   const SILENT_COMPLIANCE_FRAME_ID = 'urc-wesm-silent-compliance-frame';
+
+  function hasSelectedClassToken(rawCls) {
+    const cleaned = String(rawCls || '').replace(
+      /(?:un|de|not[-_]?|non[-_]?|in)(?:selected|active)/gi,
+      ''
+    );
+    return /selected/i.test(cleaned);
+  }
+
+  function hasActiveClassToken(rawCls, re) {
+    const cleaned = String(rawCls || '').replace(
+      /(?:un|de|not[-_]?|non[-_]?|in)(?:selected|active)/gi,
+      ''
+    );
+    return re.test(cleaned);
+  }
 
   function isVisible(el) {
     if (!el || el.nodeType !== 1) return false;
@@ -297,7 +313,7 @@
     return out;
   }
 
-  function parseDisplaySendActionArgs(onclickText) {
+  function parseDisplaySendActionArgs(onclickText, useUploadFallback = true) {
     const fallback = {
       arg1: 'DIALOG',
       arg2: 'BUILD_DIALOG',
@@ -306,13 +322,13 @@
       opts: { type: 'FOOTER_PROGRESS_BAR', starting: true, ending: true },
       arg6: true,
     };
-    if (!onclickText || typeof onclickText !== 'string') return fallback;
+    if (!onclickText || typeof onclickText !== 'string') return useUploadFallback ? fallback : null;
     const m = onclickText.match(
-      /display_sendAction\(\s*'([^']*)'\s*,\s*'([^']*)'\s*,\s*'([^']*)'\s*,\s*'([^']*)'\s*,\s*(\{[^}]*\})\s*,\s*(true|false)\s*\)/
+      /display_sendAction\(\s*(['"])([^'"]*)\1\s*,\s*(['"])([^'"]*)\3\s*,\s*(['"])([^'"]*)\5\s*,\s*(['"])([^'"]*)\7\s*,\s*(\{[^}]*\})\s*,\s*(true|false)\s*\)/
     );
-    if (!m) return fallback;
+    if (!m) return useUploadFallback ? fallback : null;
     const opts = {};
-    const pairs = m[5].replace(/[{}]/g, '').split(',');
+    const pairs = m[9].replace(/[{}]/g, '').split(',');
     for (const pair of pairs) {
       const kv = pair.split(':');
       if (kv.length >= 2) {
@@ -325,12 +341,12 @@
       }
     }
     return {
-      arg1: m[1],
-      arg2: m[2],
-      arg3: m[3],
-      arg4: m[4],
+      arg1: m[2],
+      arg2: m[4],
+      arg3: m[6],
+      arg4: m[8],
       opts: Object.keys(opts).length > 0 ? opts : fallback.opts,
-      arg6: m[6] === 'true',
+      arg6: m[10] === 'true',
     };
   }
 
@@ -349,9 +365,12 @@
     return null;
   }
 
-  function invokeIemopUploadDialog(el) {
+  function invokeIemopUploadDialog(el, useUploadFallback = true) {
     const errors = [];
-    const args = parseDisplaySendActionArgs(el && el.getAttribute ? el.getAttribute('onclick') : '');
+    const args = parseDisplaySendActionArgs(
+      el && el.getAttribute ? el.getAttribute('onclick') : '',
+      useUploadFallback
+    );
     const doc = el?.ownerDocument || document;
     const win = doc.defaultView || window;
     const rect = el ? el.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
@@ -392,9 +411,9 @@
       errors.push(`pageEl.onclick: ${err && err.message ? err.message : String(err)}`);
     }
 
-    // Strategy B: Invoke display_sendAction directly in Firefox page compartment
+    // Strategy B: Invoke display_sendAction directly in Firefox page compartment (only if args parsed cleanly or upload fallback allowed)
     const host = findDisplaySendActionHost(el);
-    if (host) {
+    if (host && args) {
       try {
         const opts =
           typeof cloneInto === 'function' ? cloneInto(args.opts, host.pageWin) : args.opts;
@@ -418,6 +437,8 @@
       } catch (err) {
         errors.push(`display_sendAction: ${err && err.message ? err.message : String(err)}`);
       }
+    } else if (!args) {
+      errors.push('display_sendAction args did not match safe pattern');
     } else {
       errors.push('display_sendAction not found on page window');
     }
@@ -458,7 +479,40 @@
         detail: 1,
       });
     try {
+      const PointerCtor = win.PointerEvent;
+      if (typeof PointerCtor === 'function') {
+        el.dispatchEvent(
+          new PointerCtor('pointerdown', {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+            view: win,
+            clientX: cx,
+            clientY: cy,
+            button: 0,
+            buttons: 1,
+            pointerType: 'mouse',
+            isPrimary: true,
+          })
+        );
+      }
       const d1 = el.dispatchEvent(makeEvt('mousedown', 1));
+      if (typeof PointerCtor === 'function') {
+        el.dispatchEvent(
+          new PointerCtor('pointerup', {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+            view: win,
+            clientX: cx,
+            clientY: cy,
+            button: 0,
+            buttons: 0,
+            pointerType: 'mouse',
+            isPrimary: true,
+          })
+        );
+      }
       const d2 = el.dispatchEvent(makeEvt('mouseup', 0));
       const d3 = el.dispatchEvent(makeEvt('click', 0));
       pushActionLog({
@@ -1099,11 +1153,11 @@
   function isBidOfferTabSelected(el) {
     if (!el) return false;
     const cls = String(el.className || '');
-    if (/Selected/i.test(cls)) return true;
+    if (hasSelectedClassToken(cls)) return true;
     if (el.getAttribute && el.getAttribute('aria-selected') === 'true') return true;
     try {
       const parent = el.parentElement;
-      if (parent && /\b(active|selected|current)\b/i.test(String(parent.className || ''))) {
+      if (parent && hasActiveClassToken(parent.className || '', /\b(active|selected|current)\b/i)) {
         return true;
       }
     } catch {}
@@ -1642,6 +1696,102 @@
       }
       return out;
     })();
+    const bidOfferDiag = (() => {
+      const tablesSummary = [];
+      const nominationCandidates = [];
+      const validKeywordHits = [];
+      const activeTabs = [];
+      for (const doc of docs) {
+        try {
+          for (const el of doc.querySelectorAll('.TabMenuItemSelected, [aria-selected="true"]')) {
+            if (!isVisible(el)) continue;
+            activeTabs.push({
+              tag: el.tagName,
+              id: el.id || '',
+              cls: String(el.className || '').slice(0, 80),
+              text: cleanText(el.innerText || el.textContent || '').slice(0, 60),
+            });
+            if (activeTabs.length >= 6) break;
+          }
+        } catch {}
+        try {
+          for (const tbl of Array.from(doc.querySelectorAll('table'))) {
+            if (!isVisible(tbl)) continue;
+            const idCls = `${tbl.id || ''} ${typeof tbl.className === 'string' ? tbl.className : ''}`;
+            const rows = Array.from(tbl.rows || []);
+            const sampleTxt = cleanText(tbl.innerText || tbl.textContent || '').slice(0, 500);
+            const hasInterest =
+              /NewMaster|master|grid|list|bid|offer|nomination/i.test(idCls) ||
+              /\bvalid(?:ated)?\b|\bnominations?\b/i.test(sampleTxt) ||
+              STRICT_DATE_LIKE_RE.test(sampleTxt);
+            if (!hasInterest || rows.length === 0) continue;
+            const sampleRows = [];
+            for (const tr of rows.slice(0, 8)) {
+              if (!isVisible(tr)) continue;
+              const cells = Array.from(tr.children)
+                .filter((c) => c.tagName === 'TD' || c.tagName === 'TH')
+                .slice(0, 10)
+                .map((c) => cleanText(c.innerText || c.textContent || '').slice(0, 48));
+              const win = (doc && doc.defaultView) || window;
+              let bg = '';
+              try { bg = String(win.getComputedStyle(tr).backgroundColor || ''); } catch {}
+              sampleRows.push({
+                id: tr.id || '',
+                cls: String(tr.className || '').slice(0, 80),
+                ariaSelected: tr.getAttribute?.('aria-selected') || '',
+                bg,
+                hasNestedTable: Boolean(tr.querySelector?.('table')),
+                onclick: String(tr.getAttribute?.('onclick') || '').slice(0, 180),
+                onmousedown: String(tr.getAttribute?.('onmousedown') || '').slice(0, 120),
+                cells,
+              });
+              if (sampleRows.length >= 6) break;
+            }
+            tablesSummary.push({
+              id: tbl.id || '',
+              cls: String(tbl.className || '').slice(0, 80),
+              rowCount: rows.length,
+              sampleRows,
+            });
+            if (tablesSummary.length >= 8) break;
+          }
+        } catch {}
+        try {
+          for (const el of doc.querySelectorAll('a, button, [role="tab"], .TabMenuItem, .TabMenuItemSelected, [onclick], li, td, div, span')) {
+            if (!isVisible(el)) continue;
+            const txt = cleanText(el.innerText || el.textContent || '');
+            if (!txt || txt.length > 40) continue;
+            if (/\bnominations?\b/i.test(txt) && nominationCandidates.length < 8) {
+              const r = getTopViewportRect(el);
+              nominationCandidates.push({
+                tag: el.tagName,
+                id: el.id || '',
+                cls: String(el.className || '').slice(0, 80),
+                text: txt,
+                onclick: String(el.getAttribute?.('onclick') || '').slice(0, 180),
+                rect: r ? { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left) } : null,
+                parentId: el.parentElement?.id || '',
+                parentCls: String(el.parentElement?.className || '').slice(0, 60),
+              });
+            }
+            if (/^valid(?:ated|ity)?$/i.test(txt) && validKeywordHits.length < 8) {
+              const tr = el.closest?.('tr');
+              validKeywordHits.push({
+                tag: el.tagName,
+                id: el.id || '',
+                cls: String(el.className || '').slice(0, 60),
+                text: txt,
+                trId: tr?.id || '',
+                trCls: String(tr?.className || '').slice(0, 80),
+                trOnclick: String(tr?.getAttribute?.('onclick') || '').slice(0, 180),
+                trHtml: tr ? String(tr.outerHTML || '').slice(0, 420) : '',
+              });
+            }
+          }
+        } catch {}
+      }
+      return { activeTabs, tablesSummary, nominationCandidates, validKeywordHits };
+    })();
     return {
       ...base,
       contentVersion: CONTENT_VERSION,
@@ -1658,6 +1808,7 @@
       uploadRelatedInputs: extra.uploadRelatedInputs,
       dialogs: extra.dialogs,
       complianceFilterControls,
+      bidOfferDiag,
       savedUploadSelector: saved.uploadIconSelector || '',
       savedUploadHtml: savedUploadEl ? String(savedUploadEl.outerHTML || '').slice(0, 600) : '',
       savedBidTabSelector: saved.bidTabSelector || '',
@@ -1920,7 +2071,7 @@
 
         const cls = String(el.className || '');
         const selected =
-          /Selected|\bactive\b/i.test(cls) || el.getAttribute('aria-selected') === 'true';
+          hasActiveClassToken(cls, /Selected|\bactive\b/i) || el.getAttribute('aria-selected') === 'true';
 
         tabs.push({
           id: el.id || '',
@@ -2755,24 +2906,45 @@
     return false;
   }
 
-  function formatDatePartMatchingPattern(sample, now, contextText) {
+  function formatDatePartMatchingPattern(sample, now, contextText, preferDayFirst = false) {
     const yyyy = String(now.getFullYear());
     const mm = String(now.getMonth() + 1).padStart(2, '0');
     const dd = String(now.getDate()).padStart(2, '0');
     const monthsShort = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const mmm = monthsShort[now.getMonth()];
+    const ctx = `${sample} ${contextText || ''}`;
 
-    if (/^\d{4}-\d{1,2}-\d{1,2}/.test(sample) || /yyyy[-_]mm[-_]dd/i.test(`${sample} ${contextText}`)) {
+    if (/^\d{4}-\d{1,2}-\d{1,2}/.test(sample) || /yyyy[-_]mm[-_]dd/i.test(ctx)) {
       return `${yyyy}-${mm}-${dd}`;
     }
-    if (/^\d{4}\/\d{1,2}\/\d{1,2}/.test(sample) || /yyyy\/mm\/dd/i.test(`${sample} ${contextText}`)) {
+    if (/^\d{4}\/\d{1,2}\/\d{1,2}/.test(sample) || /yyyy\/mm\/dd/i.test(ctx)) {
       return `${yyyy}/${mm}/${dd}`;
     }
-    if (/^\d{1,2}[-\s][A-Za-z]{3}[-\s]\d{4}/.test(sample) || /dd[-\s]mmm[-\s]yyyy/i.test(`${sample} ${contextText}`)) {
-      return `${dd}-${monthsShort[now.getMonth()]}-${yyyy}`;
+    if (/^\d{4}\.\d{1,2}\.\d{1,2}/.test(sample) || /yyyy\.mm\.dd/i.test(ctx)) {
+      return `${yyyy}.${mm}.${dd}`;
     }
-    if (/dd[-/]mm[-/]yyyy/i.test(`${sample} ${contextText}`)) {
-      const sep = sample.includes('-') ? '-' : '/';
+    if (/^[A-Za-z]{3}[A-Za-z]*\s+\d{1,2},\s*\d{4}/.test(sample)) {
+      return `${mmm} ${dd}, ${yyyy}`;
+    }
+    if (/^[A-Za-z]{3}[A-Za-z]*[-\s]+\d{1,2}[-\s]+\d{4}/.test(sample)) {
+      const sep = sample.includes('-') ? '-' : ' ';
+      return `${mmm}${sep}${dd}${sep}${yyyy}`;
+    }
+    if (/^\d{1,2}[-\s][A-Za-z]{3}[-\s]\d{4}/.test(sample) || /dd[-\s]mmm[-\s]yyyy/i.test(ctx)) {
+      const sep = sample.includes('-') ? '-' : ' ';
+      return `${dd}${sep}${mmm}${sep}${yyyy}`;
+    }
+    if (/^\d{1,2}[-\s][A-Za-z]{3}[-\s]\d{2}\b/.test(sample) || /dd[-\s]mmm[-\s]yy\b/i.test(ctx)) {
+      const sep = sample.includes('-') ? '-' : ' ';
+      return `${dd}${sep}${mmm}${sep}${yyyy.slice(-2)}`;
+    }
+    if (/dd[-/.]mm[-/.]yyyy/i.test(ctx)) {
+      const sep = sample.includes('-') ? '-' : sample.includes('.') ? '.' : '/';
       return `${dd}${sep}${mm}${sep}${yyyy}`;
+    }
+    if (/mm[-/.]dd[-/.]yyyy/i.test(ctx)) {
+      const sep = sample.includes('-') ? '-' : sample.includes('.') ? '.' : '/';
+      return `${mm}${sep}${dd}${sep}${yyyy}`;
     }
     const existingSlash = sample.match(/^(\d{1,2})([-/.])(\d{1,2})\2(\d{4})/);
     if (existingSlash) {
@@ -2782,14 +2954,17 @@
       if (first > 12 && second <= 12) {
         return `${dd}${sep}${mm}${sep}${yyyy}`;
       }
-      return `${mm}${sep}${dd}${sep}${yyyy}`;
+      if (second > 12 && first <= 12) {
+        return `${mm}${sep}${dd}${sep}${yyyy}`;
+      }
+      return preferDayFirst ? `${dd}${sep}${mm}${sep}${yyyy}` : `${mm}${sep}${dd}${sep}${yyyy}`;
     }
-    return `${mm}/${dd}/${yyyy}`;
+    return preferDayFirst ? `${dd}/${mm}/${yyyy}` : `${mm}/${dd}/${yyyy}`;
   }
 
-  function formatTodayForControl(el, now, contextText) {
+  function formatTodayForControl(el, now, contextText, preferDayFirst = false) {
     const existing = cleanText(el.value || '');
-    if (existing && isTodayDateValue(existing, now)) {
+    if (existing && doesTextMatchTargetDate(existing, now, preferDayFirst)) {
       return { value: existing, alreadyToday: true };
     }
 
@@ -2808,7 +2983,7 @@
         ''
     );
 
-    const newDatePart = formatDatePartMatchingPattern(sample, now, contextText);
+    const newDatePart = formatDatePartMatchingPattern(sample, now, contextText, preferDayFirst);
     const trailingTime = existing.match(/(?:^|\s|T)(\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm)?)$/i);
     if (trailingTime) {
       return { value: `${newDatePart} ${trailingTime[1]}`.trim(), alreadyToday: false };
@@ -3785,63 +3960,115 @@
 
   function doesTextMatchTargetDate(rawText, targetDateObj, preferDayFirst) {
     const s = cleanText(rawText);
-    if (!s || s.length > 42) return false;
+    if (!s || s.length > 64) return false;
     const tY = targetDateObj.getFullYear();
     const tM = targetDateObj.getMonth() + 1;
     const tD = targetDateObj.getDate();
     const monthsShort = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 
-    // YYYY-MM-DD or YYYY/MM/DD
-    let m = s.match(/\b(\d{4})[-/](\d{1,2})[-/](\d{1,2})\b/);
+    // YYYY-MM-DD or YYYY/MM/DD or YYYY.MM.DD
+    let m = s.match(/\b(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})\b/);
     if (m) {
       return Number(m[1]) === tY && Number(m[2]) === tM && Number(m[3]) === tD;
     }
 
-    // DD-MMM-YYYY or DD MMM YYYY
-    m = s.match(/\b(\d{1,2})[-\s,]+([A-Za-z]{3})[A-Za-z]*[-\s,]+(\d{4})\b/);
+    // DD-MMM-YYYY or DD/MMM/YYYY or DD MMM YYYY
+    m = s.match(/\b(\d{1,2})[-\s,/]+([A-Za-z]{3})[A-Za-z]*[-\s,/]+(\d{4})\b/);
     if (m) {
       const mi = monthsShort.indexOf(m[2].toLowerCase()) + 1;
-      return Number(m[3]) === tY && mi === tM && Number(m[1]) === tD;
+      if (mi > 0) return Number(m[3]) === tY && mi === tM && Number(m[1]) === tD;
     }
 
-    // MMM DD, YYYY or MMM DD YYYY
-    m = s.match(/\b([A-Za-z]{3})[A-Za-z]*[-\s,]+(\d{1,2})(?:st|nd|rd|th)?[-\s,]+(\d{4})\b/);
+    // DD-MMM-YY or DD/MMM/YY (2-digit year)
+    m = s.match(/\b(\d{1,2})[-\s,/]+([A-Za-z]{3})[A-Za-z]*[-\s,/]+(\d{2})\b/);
+    if (m) {
+      const mi = monthsShort.indexOf(m[2].toLowerCase()) + 1;
+      if (mi > 0) return 2000 + Number(m[3]) === tY && mi === tM && Number(m[1]) === tD;
+    }
+
+    // MMM DD, YYYY or MMM/DD/YYYY or MMM DD YYYY
+    m = s.match(/\b([A-Za-z]{3})[A-Za-z]*\.?[-\s,/]+(\d{1,2})(?:st|nd|rd|th)?[-\s,/]+(\d{4})\b/);
     if (m) {
       const mi = monthsShort.indexOf(m[1].toLowerCase()) + 1;
-      return Number(m[3]) === tY && mi === tM && Number(m[2]) === tD;
+      if (mi > 0) return Number(m[3]) === tY && mi === tM && Number(m[2]) === tD;
     }
 
-    // MM/DD/YYYY or DD/MM/YYYY
-    m = s.match(/\b(\d{1,2})[-/](\d{1,2})[-/](\d{4})\b/);
+    // MMM DD, YY or MMM/DD/YY (2-digit year)
+    m = s.match(/\b([A-Za-z]{3})[A-Za-z]*\.?[-\s,/]+(\d{1,2})(?:st|nd|rd|th)?[-\s,/]+(\d{2})\b/);
     if (m) {
-      if (Number(m[3]) !== tY) return false;
+      const mi = monthsShort.indexOf(m[1].toLowerCase()) + 1;
+      if (mi > 0) return 2000 + Number(m[3]) === tY && mi === tM && Number(m[2]) === tD;
+    }
+
+    // MM/DD/YYYY or DD/MM/YYYY or DD.MM.YYYY
+    m = s.match(/\b(\d{1,2})([-/.])(\d{1,2})\2(\d{4})\b/);
+    if (m) {
+      if (Number(m[4]) !== tY) return false;
+      const a = Number(m[1]);
+      const b = Number(m[3]);
+      if (a > 12) return a === tD && b === tM;
+      if (b > 12) return a === tM && b === tD;
+      return preferDayFirst ? a === tD && b === tM : a === tM && b === tD;
+    }
+
+    // MM/DD/YY or DD/MM/YY or DD-MM-YY (2-digit year)
+    m = s.match(/\b(\d{1,2})([-/.])(\d{1,2})\2(\d{2})\b/);
+    if (m) {
+      const yy = 2000 + Number(m[4]);
+      if (yy !== tY) return false;
+      const a = Number(m[1]);
+      const b = Number(m[3]);
+      if (a >= 1 && a <= 31 && b >= 1 && b <= 31) {
+        if (a > 12) return a === tD && b === tM;
+        if (b > 12) return a === tM && b === tD;
+        return preferDayFirst ? a === tD && b === tM : a === tM && b === tD;
+      }
+    }
+
+    // Compact MM/DD or DD/MM without year (allow surrounding weekday/label text)
+    m = s.match(/(?:^|[\s,(])(\d{1,2})[-/](\d{1,2})(?:$|[\s,)-])/);
+    if (m) {
       const a = Number(m[1]);
       const b = Number(m[2]);
-      if (a > 12) return a === tD && b === tM;
-      if (b > 12) return a === tM && b === tD;
-      return preferDayFirst ? a === tD && b === tM : a === tM && b === tD;
+      if (a >= 1 && a <= 31 && b >= 1 && b <= 31 && !/^\d{1,2}:\d{2}/.test(s)) {
+        if (a > 12) return a === tD && b === tM;
+        if (b > 12) return a === tM && b === tD;
+        return preferDayFirst ? a === tD && b === tM : a === tM && b === tD;
+      }
     }
 
-    // Compact MM/DD or DD/MM without year (strict whole token)
-    if (/^\d{1,2}[-/]\d{1,2}$/.test(s)) {
-      const parts = s.split(/[-/]/).map(Number);
-      const a = parts[0];
-      const b = parts[1];
-      if (a > 12) return a === tD && b === tM;
-      if (b > 12) return a === tM && b === tD;
-      return preferDayFirst ? a === tD && b === tM : a === tM && b === tD;
-    }
-
-    // Compact DD-MMM or MMM DD without year
-    m = s.match(/^(\d{1,2})[-\s]([A-Za-z]{3})$/);
+    // Compact DD-MMM or MMM DD without year (allow weekday/label text like "Thu 31 Dec" or "31 Dec (DA)")
+    m = s.match(/\b(\d{1,2})[-\s,/]+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b/i);
     if (m) {
-      const mi = monthsShort.indexOf(m[2].toLowerCase()) + 1;
+      const mi = monthsShort.indexOf(m[2].toLowerCase().slice(0, 3)) + 1;
       return mi === tM && Number(m[1]) === tD;
     }
-    m = s.match(/^([A-Za-z]{3})[-\s](\d{1,2})$/);
+    m = s.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?[-\s,/]+(\d{1,2})(?:st|nd|rd|th)?\b/i);
+    if (m) {
+      const mi = monthsShort.indexOf(m[1].toLowerCase().slice(0, 3)) + 1;
+      return mi === tM && Number(m[2]) === tD;
+    }
+
+    // Compact DDMMMYYYY or DDMMMYY (glued, e.g. 30DEC2026 or 30DEC26)
+    m = s.match(/\b(\d{1,2})(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)(\d{2}|\d{4})\b/i);
+    if (m) {
+      const mi = monthsShort.indexOf(m[2].toLowerCase()) + 1;
+      const yr = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
+      if (mi > 0) return yr === tY && mi === tM && Number(m[1]) === tD;
+    }
+
+    // Compact MMMDDYYYY or MMMDDYY (glued, e.g. DEC302026)
+    m = s.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)(\d{2})(\d{2}|\d{4})\b/i);
     if (m) {
       const mi = monthsShort.indexOf(m[1].toLowerCase()) + 1;
-      return mi === tM && Number(m[2]) === tD;
+      const yr = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
+      if (mi > 0) return yr === tY && mi === tM && Number(m[2]) === tD;
+    }
+
+    // Compact YYYYMMDD (exact 8-digit token starting with 20xx)
+    m = s.match(/\b(20\d{2})(\d{2})(\d{2})\b/);
+    if (m) {
+      return Number(m[1]) === tY && Number(m[2]) === tM && Number(m[3]) === tD;
     }
 
     return false;
@@ -3897,6 +4124,17 @@
   function isPortalTabOrSubTabSelected(el) {
     if (!el) return false;
     if (isBidOfferTabSelected(el)) return true;
+    const ACTIVE_CLS_RE =
+      /Selected|tab[-_]?on|tab[-_]?selected|is[-_]?active|is[-_]?selected|active[-_]?tab|selected[-_]?date|\bactive\b|\bcurrent\b|ui-tabs-active|ui-tabs-selected|ui-state-active/i;
+    const hasActiveAttr = (node) => {
+      if (!node || !node.getAttribute) return false;
+      if (node.getAttribute('aria-selected') === 'true') return true;
+      if (/^(true|date|page)$/i.test(node.getAttribute('aria-current') || '')) return true;
+      if (node.getAttribute('data-active') === 'true') return true;
+      if (node.getAttribute('data-selected') === 'true') return true;
+      return hasActiveClassToken(node.className || '', ACTIVE_CLS_RE);
+    };
+    if (hasActiveAttr(el)) return true;
     try {
       const tabNode = el.closest(
         '.TabMenuItem, .TabMenuItemSelected, [role="tab"], li, td, a, button'
@@ -3904,25 +4142,56 @@
       if (tabNode && tabNode !== el) {
         const ownTxt = cleanText(el.innerText || el.textContent || '');
         const nodeTxt = cleanText(tabNode.innerText || tabNode.textContent || '');
-        if (ownTxt && nodeTxt && nodeTxt.length <= ownTxt.length + 12) {
-          const cls = String(tabNode.className || '');
-          if (
-            /Selected|\bactive\b|\bcurrent\b|ui-tabs-active|ui-state-active/i.test(cls) ||
-            tabNode.getAttribute('aria-selected') === 'true'
-          ) {
-            return true;
-          }
+        if (ownTxt && nodeTxt && nodeTxt.length <= ownTxt.length + 14 && hasActiveAttr(tabNode)) {
+          return true;
         }
       }
     } catch {}
     return false;
   }
 
+  function getElementDateCandidateText(el) {
+    if (!el) return '';
+    return cleanText(
+      [
+        el.innerText || el.textContent || '',
+        el.value || '',
+        el.getAttribute?.('data-date') || '',
+        el.getAttribute?.('title') || '',
+        el.getAttribute?.('aria-label') || '',
+      ]
+        .filter(Boolean)
+        .join(' ')
+    );
+  }
+
+  function resolveDateTabTargetNode(el, targetDateObj, preferDayFirst) {
+    if (!el || !el.closest) return el;
+    try {
+      const ownTxt = cleanText(el.innerText || el.textContent || el.value || '');
+      const wrapper = el.closest(
+        '.TabMenuItem, .TabMenuItemSelected, [role="tab"], a, button, [onclick], [data-date], li, td'
+      );
+      if (wrapper && wrapper !== el && isVisible(wrapper) && !isUnsafePopupElement(wrapper)) {
+        const wTxt = cleanText(wrapper.innerText || wrapper.textContent || wrapper.value || '');
+        if (
+          wTxt &&
+          wTxt.length <= Math.max(40, ownTxt.length + 10) &&
+          doesTextMatchTargetDate(wTxt, targetDateObj, preferDayFirst)
+        ) {
+          return wrapper;
+        }
+      }
+    } catch {}
+    return el;
+  }
+
   function findClickableTargetDateEl(docsList, targetDateObj, preferDayFirst) {
+    const seen = new Set();
     let best = null;
     let bestScore = -1;
-    // Strict interactive controls only so static text labels in headers don't shadow editable Date inputs/selects
-    const sel = 'a, button, [role="tab"], .TabMenuItem, .TabMenuItemSelected, [onclick]';
+    const sel =
+      'a, button, input[type="button"], [role="tab"], .TabMenuItem, .TabMenuItemSelected, [onclick], [data-date], li, td, th, div, span';
     for (const d of docsList) {
       let els = [];
       try {
@@ -3930,18 +4199,66 @@
       } catch {
         continue;
       }
-      for (const el of els) {
-        if (!isVisible(el) || isUnsafePopupElement(el)) continue;
-        const rect = el.getBoundingClientRect();
-        if (rect.height < 14 || rect.height > 62 || rect.width < 28 || rect.width > 260) continue;
-        const txt = cleanText(el.innerText || el.textContent || '');
-        if (!txt || txt.length > 36) continue;
-        if (el.querySelector && el.querySelector('select, input, textarea, table')) continue;
-        if (!doesTextMatchTargetDate(txt, targetDateObj, preferDayFirst)) continue;
+      for (const rawEl of els) {
+        if (!isVisible(rawEl) || isUnsafePopupElement(rawEl)) continue;
+        const rect = rawEl.getBoundingClientRect();
+        if (rect.height < 14 || rect.height > 64 || rect.width < 26 || rect.width > 280) continue;
+        if (rawEl.querySelector && rawEl.querySelector('select, input, textarea, table')) continue;
+        const ownTxt = cleanText(rawEl.innerText || rawEl.textContent || rawEl.value || '');
+        const candidateTxt = getElementDateCandidateText(rawEl);
+        if (!candidateTxt || candidateTxt.length > 68) continue;
+        const matched =
+          doesTextMatchTargetDate(ownTxt, targetDateObj, preferDayFirst) ||
+          doesTextMatchTargetDate(rawEl.getAttribute?.('data-date') || '', targetDateObj, preferDayFirst) ||
+          doesTextMatchTargetDate(rawEl.getAttribute?.('title') || '', targetDateObj, preferDayFirst) ||
+          doesTextMatchTargetDate(rawEl.getAttribute?.('aria-label') || '', targetDateObj, preferDayFirst);
+        if (!matched) continue;
 
-        let score = 100 - Math.min(40, txt.length) + 80;
-        if (rect.top <= 420) score += 25;
-        if (isPortalTabOrSubTabSelected(el)) score += 10;
+        const el = resolveDateTabTargetNode(rawEl, targetDateObj, preferDayFirst);
+        if (!el || seen.has(el) || !isVisible(el) || isUnsafePopupElement(el)) continue;
+        seen.add(el);
+
+        const tag = (el.tagName || '').toLowerCase();
+        const cls = String(el.className || '');
+        const isNativeInteractive =
+          tag === 'a' ||
+          tag === 'button' ||
+          tag === 'input' ||
+          el.getAttribute?.('role') === 'tab' ||
+          Boolean(el.getAttribute?.('onclick')) ||
+          Boolean(el.getAttribute?.('data-date')) ||
+          /TabMenuItem|ui-tabs|gwt-TabBar/i.test(cls);
+
+        let hasDateSiblings = false;
+        try {
+          const parent = el.parentElement;
+          if (parent && parent.children && parent.children.length >= 2 && parent.children.length <= 20) {
+            let sibDateCount = 0;
+            for (const sib of parent.children) {
+              if (sib === el) continue;
+              const st = cleanText(sib.innerText || sib.textContent || sib.getAttribute?.('data-date') || '');
+              if (st && st.length <= 48 && STRICT_DATE_LIKE_RE.test(st)) {
+                sibDateCount++;
+              }
+            }
+            if (sibDateCount >= 1) hasDateSiblings = true;
+          }
+        } catch {}
+
+        // Avoid picking random static date cells deep inside big data tables unless interactive or in a date tab strip
+        if (!isNativeInteractive && !hasDateSiblings) {
+          if (tag === 'td' || tag === 'th') {
+            const tbl = el.closest?.('table');
+            if (tbl && tbl.rows && tbl.rows.length > 4) continue;
+          }
+          if (rect.top > 420) continue;
+        }
+
+        let score = 100 - Math.min(40, ownTxt.length || candidateTxt.length);
+        if (isNativeInteractive) score += 120;
+        if (hasDateSiblings) score += 110;
+        if (rect.top <= 420) score += 35;
+        if (isPortalTabOrSubTabSelected(el)) score += 15;
 
         if (score > bestScore) {
           bestScore = score;
@@ -4145,51 +4462,44 @@
     return matches[0] ? matches[0].el : null;
   }
 
-  async function prepareBidOfferNominationView(targetDateStr) {
-    let docs = collectAccessibleDocs(document);
-    if (hasLoginOrSessionError(docs)) {
-      return {
-        ok: true,
-        loginRequired: true,
-        switchedBidOffer: false,
-        dateApplied: '',
-        switchedNomination: false,
-        nominationFound: false,
-        method: 'login_required',
-      };
+  const BID_OFFER_DATE_DENY_RE =
+    /\b(birth|expir|created|updated|modified|start\s*time|end\s*time|interval|hour|minute|period|resource|unit|plant|participant|market\s*run|page\s*size|rows|format|export|status|type|region|grid)\b/i;
+
+  const STRICT_MONTH_ALT =
+    '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+
+  const STRICT_DATE_LIKE_RE = new RegExp(
+    `\\b\\d{4}[-/.]\\d{1,2}[-/.]\\d{1,2}\\b|\\b\\d{1,2}[-/.]\\d{1,2}[-/.]\\d{2,4}\\b|\\b\\d{1,2}[-\\s,/]*${STRICT_MONTH_ALT}(?:[-\\s,/]*\\d{2,4})?\\b|\\b${STRICT_MONTH_ALT}\\.?[-\\s,/]*\\d{1,2}\\b|\\b20\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])\\b`,
+    'i'
+  );
+
+  function isStrictDateOptionText(raw) {
+    const s = cleanText(raw);
+    if (!s || s.length > 64) return false;
+    return STRICT_DATE_LIKE_RE.test(s);
+  }
+
+  function inferInputDayFirst(el, docPreferDayFirst) {
+    if (!el) return Boolean(docPreferDayFirst);
+    const hint = cleanText(
+      `${el.getAttribute?.('placeholder') || ''} ${el.getAttribute?.('data-date-format') || ''} ${el.getAttribute?.('data-format') || ''}`
+    );
+    if (/dd[-/.]mm[-/.]yyyy/i.test(hint)) return true;
+    if (/mm[-/.]dd[-/.]yyyy/i.test(hint)) return false;
+    const val = cleanText(el.value || '');
+    const m = val.match(/\b(\d{1,2})([-/.])(\d{1,2})\2(\d{4})\b/);
+    if (m) {
+      const a = Number(m[1]);
+      const b = Number(m[3]);
+      if (a > 12 && b <= 12) return true;
+      if (b > 12 && a <= 12) return false;
     }
+    return Boolean(docPreferDayFirst);
+  }
 
-    // Step 1: Ensure Bid/Offer main tab is active
-    const bidRes = await ensureBidOfferTab('');
-    if (bidRes.switched) {
-      await sleep(500);
-    }
-
-    docs = collectAccessibleDocs(document);
-    if (hasLoginOrSessionError(docs)) {
-      return {
-        ok: true,
-        loginRequired: true,
-        switchedBidOffer: Boolean(bidRes.switched),
-        dateApplied: '',
-        switchedNomination: false,
-        nominationFound: false,
-        method: 'login_required',
-      };
-    }
-
-    // Step 2: Select target Forecast Date in Date Panel (<select>, <input>, or interactive date strip)
-    const targetSpec = resolveComplianceTargetSpec(targetDateStr, '');
-    const targetDateObj = targetSpec.dateObj;
-    const preferDayFirst = inferDayFirstFromDocs(docs);
-    let dateApplied = '';
-    let dateControlRect = null;
-    let datePanelRect = null;
-    let dateChanged = false;
-    let handledDateControl = false;
-
-    // 2a: Try <select> with date options in Date Panel
-    for (const d of docs) {
+  function findBidOfferDateSelectControl(docsList, targetDateObj, preferDayFirst) {
+    const candidates = [];
+    for (const d of docsList) {
       let selects = [];
       try {
         selects = Array.from(d.querySelectorAll('select'));
@@ -4199,100 +4509,1488 @@
       for (const sel of selects) {
         if (sel.disabled || !isVisible(sel)) continue;
         const ctx = getControlContextText(sel, d);
-        if (COMPLIANCE_DATE_DENY_RE.test(ctx)) continue;
+        if (COMPLIANCE_DATE_DENY_RE.test(ctx) || BID_OFFER_DATE_DENY_RE.test(ctx)) continue;
         const opts = Array.from(sel.options || []).filter((o) => !o.disabled);
+        if (opts.length === 0) continue;
+        const dateLikeOpts = opts.filter((o) =>
+          isStrictDateOptionText(`${o.textContent || ''} ${o.value || ''}`)
+        );
+        const hasDateCtx = COMPLIANCE_DATE_FIELD_RE.test(ctx);
+        if (dateLikeOpts.length === 0 && !hasDateCtx) continue;
         const matchOpt = opts.find(
           (o) =>
             doesTextMatchTargetDate(o.textContent || '', targetDateObj, preferDayFirst) ||
             doesTextMatchTargetDate(o.value || '', targetDateObj, preferDayFirst)
         );
-        if (!matchOpt) continue;
-        dateControlRect = getTopViewportRect(sel);
-        datePanelRect = getDatePanelViewportRect(sel);
-        dateApplied = cleanText(matchOpt.textContent || matchOpt.value || '');
-        if (sel.value !== matchOpt.value) {
-          setNativeControlValue(sel, matchOpt.value);
-          dateChanged = true;
-          await sleep(700);
+        const curOpt = sel.options && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
+        const currentText = cleanText(curOpt ? curOpt.textContent || curOpt.value || '' : sel.value || '');
+        const rect = getTopViewportRect(sel);
+        const isStrongDateSelect = hasDateCtx || dateLikeOpts.length >= 2;
+        const score =
+          (matchOpt ? 240 : 0) +
+          (hasDateCtx ? 100 : 0) +
+          Math.min(50, dateLikeOpts.length * 8) +
+          (rect && rect.top <= 420 ? 25 : 0);
+        candidates.push({ sel, matchOpt, currentText, isStrongDateSelect, dateLikeCount: dateLikeOpts.length, score });
+      }
+    }
+    candidates.sort((a, b) => b.score - a.score);
+    return candidates[0] || null;
+  }
+
+  function findBidOfferDateInputControl(docsList) {
+    const candidates = [];
+    for (const d of docsList) {
+      let inputs = [];
+      try {
+        inputs = Array.from(d.querySelectorAll('input'));
+      } catch {
+        continue;
+      }
+      for (const el of inputs) {
+        if (el.disabled || !isVisible(el)) continue;
+        const type = (el.type || 'text').toLowerCase();
+        if (!['text', 'date', 'search', ''].includes(type)) continue;
+        const ctx = getControlContextText(el, d);
+        if (COMPLIANCE_DATE_DENY_RE.test(ctx) || BID_OFFER_DATE_DENY_RE.test(ctx)) continue;
+        const val = cleanText(el.value || '');
+        const hasDateValue = isStrictDateOptionText(val);
+        const isDateInput = type === 'date';
+        const hasDateCtx = COMPLIANCE_DATE_FIELD_RE.test(ctx);
+        if (!isDateInput && !hasDateCtx && !hasDateValue) continue;
+        const rect = getTopViewportRect(el);
+        const isStrongDateInput = isDateInput || hasDateCtx || hasDateValue;
+        const score =
+          (isDateInput ? 140 : 0) +
+          (hasDateCtx ? 110 : 0) +
+          (hasDateValue ? 70 : 0) +
+          (rect && rect.top <= 420 ? 25 : 0);
+        candidates.push({ el, ctx, currentText: val, isDateType: isDateInput, hasDateCtx, isStrongDateInput, score });
+      }
+    }
+    candidates.sort((a, b) => b.score - a.score);
+    return candidates[0] || null;
+  }
+
+  function findNearbyCalendarTrigger(inputEl) {
+    if (!inputEl) return null;
+    const CAL_RE = /calendar|\bcal\b|datepicker|date[-_]?pick|pick[-_]?date/i;
+    const checkCandidate = (cand) => {
+      if (!cand || cand === inputEl || !isVisible(cand) || isUnsafePopupElement(cand)) return false;
+      const meta = cleanText(
+        `${cand.id || ''} ${cand.name || ''} ${typeof cand.className === 'string' ? cand.className : ''} ${cand.getAttribute?.('title') || ''} ${cand.getAttribute?.('alt') || ''} ${cand.getAttribute?.('aria-label') || ''} ${cand.getAttribute?.('src') || ''} ${cand.getAttribute?.('onclick') || ''}`
+      );
+      return CAL_RE.test(meta);
+    };
+    try {
+      const sibs = [inputEl.nextElementSibling, inputEl.previousElementSibling];
+      for (const s of sibs) {
+        if (!s) continue;
+        if (checkCandidate(s)) return s;
+        const nested = s.querySelector?.('img, button, a, span, i');
+        if (nested && checkCandidate(nested)) return nested;
+      }
+      const parent = inputEl.parentElement;
+      if (parent) {
+        const els = parent.querySelectorAll('img, button, a, span, i, input[type="image"], input[type="button"]');
+        for (const cand of els) {
+          if (checkCandidate(cand)) return cand;
         }
-        handledDateControl = true;
+      }
+    } catch {}
+    return null;
+  }
+
+  function setDatePickerControlValue(el, targetDateObj, formattedValue) {
+    setNativeControlValue(el, formattedValue);
+    const view = el.ownerDocument?.defaultView || window;
+    const KeyEventCtor = view.KeyboardEvent || KeyboardEvent;
+    try {
+      el.dispatchEvent(new KeyEventCtor('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+      el.dispatchEvent(new KeyEventCtor('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+    } catch {}
+    // Firefox Xray wrapper: invoke jQuery UI datepicker('setDate') + onSelect if present
+    try {
+      const pageEl = el.wrappedJSObject;
+      const pw = view.wrappedJSObject || view;
+      const jq = pw && (pw.jQuery || pw.$);
+      if (jq && typeof jq === 'function' && pageEl) {
+        const $el = jq(pageEl);
+        if ($el && typeof $el.datepicker === 'function') {
+          const hasDp =
+            /hasDatepicker/i.test(String(el.className || '')) ||
+            Boolean($el.data && $el.data('datepicker'));
+          if (hasDp) {
+            const pageDate = new pw.Date(
+              targetDateObj.getFullYear(),
+              targetDateObj.getMonth(),
+              targetDateObj.getDate()
+            );
+            $el.datepicker('setDate', pageDate);
+            const onSelect = $el.datepicker('option', 'onSelect');
+            if (typeof onSelect === 'function') {
+              onSelect.call(pageEl, formattedValue, $el.data('datepicker'));
+            }
+            $el.trigger('change');
+          }
+        }
+      }
+    } catch {}
+  }
+
+  function findVisibleCalendarPopup(docsList) {
+    const POPUP_SEL =
+      '.ui-datepicker, .datepicker-dropdown, .datepicker, .flatpickr-calendar.open, .flatpickr-calendar, [class*="datepicker" i], [class*="calendar" i]';
+    for (const d of docsList) {
+      let nodes = [];
+      try {
+        nodes = d.querySelectorAll(POPUP_SEL);
+      } catch {
+        continue;
+      }
+      for (const node of nodes) {
+        if (!isVisible(node)) continue;
+        const r = node.getBoundingClientRect();
+        if (r.width < 120 || r.height < 120 || r.width > 600 || r.height > 600) continue;
+        const txt = cleanText(node.innerText || node.textContent || '');
+        if (!/\b28\b/.test(txt) || !/\b1\b/.test(txt) || !/\b15\b/.test(txt)) continue;
+        return node;
+      }
+    }
+    return null;
+  }
+
+  function parsePopupMonthYear(popup) {
+    const monthsFull = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+    const monthsShort = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+    try {
+      const mSel = popup.querySelector('.ui-datepicker-month, select[class*="month" i]');
+      const ySel = popup.querySelector('.ui-datepicker-year, select[class*="year" i]');
+      if (mSel && mSel.tagName === 'SELECT' && ySel && ySel.tagName === 'SELECT') {
+        const y = Number(ySel.value || ySel.options[ySel.selectedIndex]?.textContent);
+        let m = Number(mSel.value);
+        if (Number.isFinite(y) && Number.isFinite(m) && m >= 0 && m <= 11) {
+          return { year: y, monthIdx: m, monthSel: mSel, yearSel: ySel };
+        }
+      }
+      const header = popup.querySelector(
+        '.ui-datepicker-title, .datepicker-switch, .flatpickr-current-month, [class*="title" i], [class*="header" i], thead'
+      );
+      const txt = cleanText(header ? header.innerText || header.textContent || '' : popup.innerText || '').slice(0, 120);
+      const mMatch = txt.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/i);
+      const yMatch = txt.match(/\b(20\d{2})\b/);
+      if (mMatch && yMatch) {
+        const lower = mMatch[1].toLowerCase();
+        let monthIdx = monthsFull.indexOf(lower);
+        if (monthIdx < 0) monthIdx = monthsShort.indexOf(lower.slice(0, 3));
+        if (monthIdx >= 0) {
+          return { year: Number(yMatch[1]), monthIdx, monthSel: null, yearSel: null };
+        }
+      }
+    } catch {}
+    return null;
+  }
+
+  async function trySelectDateViaCalendarPopup(inputEl, targetDateObj, preferDayFirst) {
+    if (!inputEl) return false;
+    const trigger = findNearbyCalendarTrigger(inputEl);
+    if (trigger) {
+      triggerElementClick(trigger);
+    } else {
+      try {
+        inputEl.focus?.({ preventScroll: true });
+      } catch {}
+      triggerElementClick(inputEl);
+    }
+    await sleep(320);
+
+    let popup = findVisibleCalendarPopup(collectAccessibleDocs(document));
+    if (!popup && trigger) {
+      triggerElementClick(inputEl);
+      await sleep(320);
+      popup = findVisibleCalendarPopup(collectAccessibleDocs(document));
+    }
+    if (!popup) return false;
+
+    const targetY = targetDateObj.getFullYear();
+    const targetM = targetDateObj.getMonth();
+    const targetD = targetDateObj.getDate();
+
+    for (let step = 0; step < 14; step++) {
+      popup = findVisibleCalendarPopup(collectAccessibleDocs(document)) || popup;
+      const my = parsePopupMonthYear(popup);
+      if (!my) break;
+      if (my.monthSel && my.yearSel) {
+        if (my.year !== targetY) {
+          setNativeControlValue(my.yearSel, String(targetY));
+          await sleep(180);
+          continue;
+        }
+        if (my.monthIdx !== targetM) {
+          setNativeControlValue(my.monthSel, String(targetM));
+          await sleep(180);
+          continue;
+        }
         break;
       }
-      if (handledDateControl) break;
+      const diff = (targetY - my.year) * 12 + (targetM - my.monthIdx);
+      if (diff === 0) break;
+      const navSel =
+        diff > 0
+          ? '.ui-datepicker-next, .next, .flatpickr-next-month, [aria-label*="next" i], [title*="next" i]'
+          : '.ui-datepicker-prev, .prev, .flatpickr-prev-month, [aria-label*="prev" i], [title*="prev" i]';
+      const navBtn = popup.querySelector(navSel);
+      if (!navBtn || !isVisible(navBtn)) break;
+      triggerElementClick(navBtn);
+      await sleep(220);
     }
 
-    // 2b: Try <input type="date"> or text date input in Date Panel
-    if (!handledDateControl) {
-      let matchedDateInput = null;
-      for (const d of docs) {
-        try {
-          const inp = Array.from(d.querySelectorAll('input')).find(
-            (el) =>
-              !el.disabled &&
-              isVisible(el) &&
-              ['text', 'date', 'search', ''].includes((el.type || 'text').toLowerCase()) &&
-              !COMPLIANCE_DATE_DENY_RE.test(getControlContextText(el, d)) &&
-              ((el.type || '').toLowerCase() === 'date' ||
-                COMPLIANCE_DATE_FIELD_RE.test(getControlContextText(el, d)) ||
-                /^\d{4}[-/]\d{2}[-/]\d{2}|^\d{1,2}[-/]\d{1,2}[-/]\d{4}/.test(cleanText(el.value || '')))
-          );
-          if (inp) {
-            matchedDateInput = inp;
-            break;
-          }
-        } catch {}
+    popup = findVisibleCalendarPopup(collectAccessibleDocs(document)) || popup;
+    const dayStr = String(targetD);
+    const dayEls = popup.querySelectorAll('td a, td button, td, .flatpickr-day');
+    let picked = null;
+    for (const dEl of dayEls) {
+      if (!isVisible(dEl)) continue;
+      if (dEl.querySelector && dEl.querySelector('a, button')) continue;
+      const parentCls = `${dEl.className || ''} ${dEl.parentElement?.className || ''}`;
+      if (/other-month|prevMonthDay|nextMonthDay|\bold\b|\bnew\b|disabled|unselectable/i.test(parentCls)) continue;
+      if (dEl.getAttribute?.('aria-disabled') === 'true') continue;
+      const txt = cleanText(dEl.innerText || dEl.textContent || '');
+      if (txt === dayStr) {
+        picked = dEl;
+        break;
+      }
+    }
+    if (!picked) return false;
+    triggerElementClick(picked);
+    await sleep(350);
+    const check = verifyLiveBidOfferDate(collectAccessibleDocs(document), targetDateObj, preferDayFirst, 'input');
+    return Boolean(check.matched);
+  }
+
+  function verifyLiveBidOfferDate(docsList, targetDateObj, preferDayFirst, controlKind) {
+    if (controlKind === 'select') {
+      const selInfo = findBidOfferDateSelectControl(docsList, targetDateObj, preferDayFirst);
+      if (!selInfo) return { matched: false, actualDate: '' };
+      const curOpt =
+        selInfo.sel.options && selInfo.sel.selectedIndex >= 0
+          ? selInfo.sel.options[selInfo.sel.selectedIndex]
+          : null;
+      const curLabel = cleanText(curOpt ? curOpt.textContent || '' : '');
+      const curVal = cleanText(curOpt ? curOpt.value || '' : selInfo.sel.value || '');
+      const matched =
+        doesTextMatchTargetDate(curLabel, targetDateObj, preferDayFirst) ||
+        doesTextMatchTargetDate(curVal, targetDateObj, preferDayFirst);
+      return { matched, actualDate: curLabel || curVal };
+    }
+    if (controlKind === 'input') {
+      const inpInfo = findBidOfferDateInputControl(docsList);
+      if (!inpInfo) return { matched: false, actualDate: '' };
+      const curVal = cleanText(inpInfo.el.value || '');
+      const dayFirst = inferInputDayFirst(inpInfo.el, preferDayFirst);
+      const matched = doesTextMatchTargetDate(curVal, targetDateObj, dayFirst);
+      return { matched, actualDate: curVal };
+    }
+    if (controlKind === 'clickable') {
+      const el = findClickableTargetDateEl(docsList, targetDateObj, preferDayFirst);
+      if (!el) return { matched: false, actualDate: '' };
+      const txt = cleanText(el.innerText || el.textContent || el.getAttribute?.('data-date') || '');
+      return { matched: isPortalTabOrSubTabSelected(el), actualDate: txt };
+    }
+    return { matched: false, actualDate: '' };
+  }
+
+  const ROW_UNSAFE_ACTION_RE =
+    /\b(upload|delete|remove|export|download|print|filter|submit|save|cancel|close|logout|logoff|popup|modal|help)\b/i;
+
+  const PRIMARY_DATE_COL_RE =
+    /\b(start(?:\s*(?:date|time))?|delivery|trading|target|bid|offer|forecast|nomination|effective|market\s*date|for\s*date|trade\s*date|bid\s*date|date)\b/i;
+  const SECONDARY_DATE_COL_RE =
+    /\b(upload|submit|submission|created|updated|modified|timestamp|entry|received|posted|last\s*change|saved|process(?:ed)?|validat|time\s*stamp)\b/i;
+
+  function parseRgbColor(raw) {
+    const m = String(raw || '').match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+    if (!m) return null;
+    const a = m[4] === undefined ? 1 : Number(m[4]);
+    if (!Number.isFinite(a) || a <= 0.01) return null;
+    return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a };
+  }
+
+  function isNonNeutralHighlightColor(raw) {
+    const c = parseRgbColor(raw);
+    if (!c) return false;
+    const max = Math.max(c.r, c.g, c.b);
+    const min = Math.min(c.r, c.g, c.b);
+    // White / neutral gray zebra stripes have nearly equal R/G/B channels
+    return max - min >= 14;
+  }
+
+  function getEffectiveRowBg(tr, win) {
+    try {
+      const trBg = String(win.getComputedStyle(tr).backgroundColor || '').trim();
+      if (parseRgbColor(trBg)) return trBg;
+      const cells = Array.from(tr.querySelectorAll('td')).filter((td) => isVisible(td));
+      const counts = new Map();
+      for (const td of cells) {
+        const bg = String(win.getComputedStyle(td).backgroundColor || '').trim();
+        if (parseRgbColor(bg)) counts.set(bg, (counts.get(bg) || 0) + 1);
+      }
+      let bestBg = '';
+      let bestCount = 0;
+      for (const [bg, cnt] of counts.entries()) {
+        if (cnt > bestCount) {
+          bestBg = bg;
+          bestCount = cnt;
+        }
+      }
+      if (bestBg && bestCount >= Math.max(1, Math.floor(cells.length / 2))) return bestBg;
+    } catch {}
+    return '';
+  }
+
+  function getRowVisualSignature(tr) {
+    if (!tr) return '';
+    try {
+      const win = (tr.ownerDocument && tr.ownerDocument.defaultView) || window;
+      const cls = String(tr.className || '')
+        .replace(/\b\S*hover\S*\b/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const aria = String(tr.getAttribute?.('aria-selected') || '');
+      const ds = String(tr.getAttribute?.('data-selected') || '');
+      const radio = tr.querySelector?.('input[type="radio"]:checked, input[type="checkbox"]:checked') ? '1' : '0';
+      const bg = getEffectiveRowBg(tr, win);
+      const firstTd = tr.querySelector?.('td');
+      const tdCls = firstTd
+        ? String(firstTd.className || '')
+            .replace(/\b\S*hover\S*\b/gi, '')
+            .replace(/\s+/g, ' ')
+            .trim()
+        : '';
+      return `${cls}|${aria}|${ds}|${radio}|${bg}|${tdCls}`;
+    } catch {
+      return '';
+    }
+  }
+
+  function parseHeaderRowInfo(headerRow) {
+    const kinds = [];
+    const headers = [];
+    let startColIdx = -1;
+    let startExact = false;
+    let statusColIdx = -1;
+    let hasStatus = false;
+    let hasStart = false;
+    let extraSigCount = 0;
+
+    if (!headerRow) {
+      return { kinds, headers, startColIdx, statusColIdx, isBidListSignature: false };
+    }
+    const cells = Array.from(headerRow.children || []).filter((c) => c.tagName === 'TH' || c.tagName === 'TD');
+    let colIdx = 0;
+    for (const cell of cells) {
+      const span = Math.max(1, parseInt(cell.getAttribute?.('colspan') || '1', 10) || 1);
+      const hTxt = cleanText(cell.innerText || cell.textContent || '');
+      let kind = 'neutral';
+      const hasStrongPrimary = /\b(start|delivery|trading|forecast|nomination|effective|target\s*date|market\s*date)\b/i.test(hTxt);
+      if (SECONDARY_DATE_COL_RE.test(hTxt) && !hasStrongPrimary) kind = 'secondary_date';
+      else if (PRIMARY_DATE_COL_RE.test(hTxt)) kind = 'primary_date';
+
+      if (/^status$/i.test(hTxt) || /\bstatus\b/i.test(hTxt)) {
+        hasStatus = true;
+        if (statusColIdx < 0 || /^status$/i.test(hTxt)) statusColIdx = colIdx;
+      }
+      if (/^start(?:\s*(?:date|time))?$/i.test(hTxt)) {
+        hasStart = true;
+        startColIdx = colIdx;
+        startExact = true;
+      } else if (!startExact && /\bstart\b/i.test(hTxt) && !/\b(restart|upload|submit|submission)\b/i.test(hTxt)) {
+        hasStart = true;
+        if (startColIdx < 0) startColIdx = colIdx;
+      }
+      if (/\b(type|resource|bid\s*id|ramp|en|submission\s*source|source)\b/i.test(hTxt)) {
+        extraSigCount++;
       }
 
-      if (matchedDateInput) {
-        handledDateControl = true;
-        dateControlRect = getTopViewportRect(matchedDateInput);
-        datePanelRect = getDatePanelViewportRect(matchedDateInput);
-        const inputRes = applyComplianceDateFilters(docs, targetDateObj);
-        dateApplied = inputRes.appliedDate;
-        dateChanged = inputRes.dateChanged;
-        if (dateChanged) {
-          const curDocs = collectAccessibleDocs(document);
-          const refreshBtn = findSafeBidOfferRefreshBtn(curDocs, datePanelRect, dateControlRect);
-          if (refreshBtn) {
-            triggerElementClick(refreshBtn);
-            await sleep(800);
-          } else {
-            await sleep(600);
+      for (let k = 0; k < span; k++) {
+        kinds[colIdx] = kind;
+        headers[colIdx] = hTxt;
+        colIdx++;
+      }
+    }
+    const isBidListSignature = hasStatus && hasStart && extraSigCount >= 1;
+    return { kinds, headers, startColIdx, statusColIdx, isBidListSignature };
+  }
+
+  function findHeaderRowInTable(tbl) {
+    if (!tbl) return null;
+    const theadRows = Array.from(tbl.querySelectorAll?.('thead tr') || []);
+    for (const tr of theadRows) {
+      if (tr.querySelector?.('table')) continue;
+      const info = parseHeaderRowInfo(tr);
+      if (info.isBidListSignature) return tr;
+    }
+    if (theadRows.length > 0 && !theadRows[0].querySelector?.('table')) {
+      return theadRows[0];
+    }
+    const scanRows = Array.from(tbl.rows || []).slice(0, 6);
+    let fallbackHeader = null;
+    for (const tr of scanRows) {
+      if (tr.querySelector?.('table')) continue;
+      const ths = tr.querySelectorAll?.('th') || [];
+      const tds = Array.from(tr.querySelectorAll?.('td') || []);
+      const cells = ths.length >= 2 ? Array.from(ths) : tds;
+      if (cells.length < 2) continue;
+      const parsed = parseHeaderRowInfo(tr);
+      if (parsed.isBidListSignature) return tr;
+      if (
+        !fallbackHeader &&
+        (ths.length >= 2 ||
+          (tds.some((td) => /\b(date|status|start|valid|bid|offer|resource|type|delivery|trading)\b/i.test(cleanText(td.innerText || td.textContent || ''))) &&
+            !tds.some((td) => STRICT_DATE_LIKE_RE.test(cleanText(td.innerText || td.textContent || '')))))
+      ) {
+        fallbackHeader = tr;
+      }
+    }
+    return fallbackHeader;
+  }
+
+  function getTableHeaderInfo(tbl) {
+    const empty = { kinds: [], headers: [], startColIdx: -1, statusColIdx: -1, isBidListSignature: false };
+    try {
+      const ownHeader = findHeaderRowInTable(tbl);
+      if (ownHeader) {
+        const ownInfo = parseHeaderRowInfo(ownHeader);
+        if (ownInfo.isBidListSignature || ownInfo.startColIdx >= 0 || ownInfo.kinds.length >= 2) {
+          if (ownInfo.isBidListSignature) return ownInfo;
+          // Check if a split fixed-header sibling table right above has the Bid List signature
+          let cur = tbl.previousElementSibling;
+          let steps = 0;
+          while (cur && steps < 4) {
+            const sibTables = cur.tagName === 'TABLE' ? [cur] : Array.from(cur.querySelectorAll?.('table') || []);
+            for (const st of sibTables) {
+              const sh = findHeaderRowInTable(st);
+              if (sh) {
+                const sInfo = parseHeaderRowInfo(sh);
+                if (sInfo.isBidListSignature) return sInfo;
+              }
+            }
+            cur = cur.previousElementSibling;
+            steps++;
           }
+          return ownInfo;
+        }
+      }
+      // Split fixed-header table: header <table> is in a preceding sibling or parent's preceding sibling
+      const containers = [tbl, tbl.parentElement, tbl.parentElement?.parentElement].filter(Boolean);
+      for (const box of containers) {
+        let prev = box.previousElementSibling;
+        let steps = 0;
+        while (prev && steps < 4) {
+          const sibTables = prev.tagName === 'TABLE' ? [prev] : Array.from(prev.querySelectorAll?.('table') || []);
+          for (const st of sibTables) {
+            const sh = findHeaderRowInTable(st);
+            if (sh) {
+              const sInfo = parseHeaderRowInfo(sh);
+              if (sInfo.isBidListSignature) return sInfo;
+            }
+          }
+          prev = prev.previousElementSibling;
+          steps++;
+        }
+      }
+    } catch {}
+    return empty;
+  }
+
+  function getTableHeaderColumnKinds(tbl) {
+    return getTableHeaderInfo(tbl).kinds;
+  }
+
+  function invokeElementOrRowAction(el) {
+    if (!el || isUnsafePopupElement(el)) return false;
+    const rawOnclick = String(el.getAttribute?.('onclick') || '');
+    const rawHref = String(el.getAttribute?.('href') || '');
+    const doc = el.ownerDocument || document;
+    const win = doc.defaultView || window;
+    const pageEl = el.wrappedJSObject || el;
+
+    // 1. If explicit display_sendAction onclick exists, run page onclick / safe parsed args (NEVER fall back to upload dialog args!)
+    if (/display_sendAction\s*\(/i.test(rawOnclick)) {
+      const res = invokeIemopUploadDialog(el, false);
+      if (res && res.ok) return true;
+    }
+
+    // 2. Dispatch ONE natural bubbling pointer/mouse click sequence (pointerdown -> mousedown -> pointerup -> mouseup -> click)
+    // so DOM onmousedown/onclick handlers and delegated listeners fire exactly once instead of double/triple toggling the row.
+    const dispatched = dispatchPageMouseClick(el);
+    if (dispatched && !/^javascript:/i.test(rawHref)) {
+      return true;
+    }
+
+    // 3. Fallback: direct pageEl.onclick if mouse dispatch failed
+    if (!dispatched && typeof pageEl.onclick === 'function') {
+      try {
+        const evt = new win.MouseEvent('click', { bubbles: true, cancelable: true, view: win, button: 0, buttons: 0, detail: 1 });
+        pageEl.onclick.call(pageEl, evt);
+        return true;
+      } catch {}
+    }
+
+    // 4. Native click for javascript: links or when dispatch did not succeed
+    try {
+      if (typeof pageEl.click === 'function') {
+        pageEl.click();
+        return true;
+      }
+    } catch {}
+    return dispatched;
+  }
+
+  function isDateRowExplicitlySelected(tr) {
+    if (!tr) return false;
+    const EXPLICIT_ACTIVE_RE = /Selected|row[-_]?selected|is[-_]?selected|ui-state-active/i;
+    try {
+      if (tr.getAttribute?.('aria-selected') === 'true') return true;
+      if (tr.getAttribute?.('data-selected') === 'true') return true;
+      if (tr.querySelector?.('input[type="radio"]:checked')) return true;
+      if (hasActiveClassToken(tr.className || '', EXPLICIT_ACTIVE_RE)) return true;
+      const cells = tr.querySelectorAll?.('td') || [];
+      for (const td of cells) {
+        if (td.getAttribute?.('aria-selected') === 'true') return true;
+        if (hasActiveClassToken(td.className || '', EXPLICIT_ACTIVE_RE)) return true;
+      }
+    } catch {}
+    return false;
+  }
+
+  function getDetailPanelSignature(docsList, anchorRect) {
+    if (!anchorRect) return '';
+    try {
+      const chunks = [];
+      for (const d of docsList) {
+        const els = d.querySelectorAll('table, [role="tabpanel"], div');
+        for (const el of els) {
+          if (!isVisible(el)) continue;
+          const r = getTopViewportRect(el);
+          if (!r || r.top < anchorRect.bottom - 10) continue;
+          if (r.height < 24 || r.width < 120) continue;
+          const rawTxt = cleanText(el.innerText || el.textContent || '');
+          const txt = rawTxt
+            .replace(/\b\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]m)?\b/gi, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+          if (txt && txt.length >= 6 && txt.length <= 260) {
+            chunks.push(txt);
+            if (chunks.length >= 12) break;
+          }
+        }
+        if (chunks.length >= 12) break;
+      }
+      return chunks.join('||').slice(0, 600);
+    } catch {
+      return '';
+    }
+  }
+
+  function isDateRowSelected(tr) {
+    if (!tr) return false;
+    const ROW_ACTIVE_RE =
+      /Selected|row[-_]?on|row[-_]?selected|is[-_]?active|is[-_]?selected|\bactive\b|\bcurrent\b|\bhighlight\b|ui-state-active|ui-state-highlight/i;
+    try {
+      if (isDateRowExplicitlySelected(tr)) return true;
+      if (hasActiveClassToken(tr.className || '', ROW_ACTIVE_RE)) return true;
+      const cells = tr.querySelectorAll?.('td') || [];
+      for (const td of cells) {
+        if (hasActiveClassToken(td.className || '', ROW_ACTIVE_RE)) return true;
+      }
+      // Compare effective background (tr OR majority td) safely without zebra-stripe / 2-row false positives
+      const tbody = tr.parentElement;
+      if (tbody && tbody.children && tbody.children.length >= 2) {
+        const win = (tr.ownerDocument && tr.ownerDocument.defaultView) || window;
+        const sibRows = Array.from(tbody.children).filter(
+          (sib) => sib && sib.tagName === 'TR' && isVisible(sib) && sib.querySelector?.('td')
+        );
+        if (sibRows.length >= 2) {
+          const myBg = getEffectiveRowBg(tr, win);
+          const bgCounts = new Map();
+          for (const sib of sibRows) {
+            if (sib === tr) continue;
+            const bg = getEffectiveRowBg(sib, win);
+            bgCounts.set(bg, (bgCounts.get(bg) || 0) + 1);
+          }
+          if (myBg && !bgCounts.has(myBg)) {
+            const myNonNeutral = isNonNeutralHighlightColor(myBg);
+            if (sibRows.length === 2) {
+              const otherBg = Array.from(bgCounts.keys())[0] || '';
+              // In a 2-row table, ONLY treat as selected if this row has a colored highlight and the other is neutral
+              if (myNonNeutral && !isNonNeutralHighlightColor(otherBg)) {
+                return true;
+              }
+            } else {
+              // In 3+ rows, require either a non-neutral highlight OR a clear majority baseline among siblings
+              const maxSibCount = Math.max(0, ...Array.from(bgCounts.values()));
+              if (myNonNeutral || maxSibCount >= 2) {
+                return true;
+              }
+            }
+          }
+        }
+      }
+    } catch {}
+    return false;
+  }
+
+  function extractRowDateCellAndStatus(tr, targetDateObj, preferDayFirst, headerInfoOrKinds) {
+    const headerInfo = Array.isArray(headerInfoOrKinds)
+      ? { kinds: headerInfoOrKinds, startColIdx: -1, statusColIdx: -1, isBidListSignature: false }
+      : headerInfoOrKinds || { kinds: [], startColIdx: -1, statusColIdx: -1, isBidListSignature: false };
+    const colKinds = headerInfo.kinds || [];
+    const strictStartCol = headerInfo.isBidListSignature && headerInfo.startColIdx >= 0 ? headerInfo.startColIdx : -1;
+    const statusCol = headerInfo.statusColIdx >= 0 ? headerInfo.statusColIdx : -1;
+
+    let dateCell = null;
+    let dateLabel = '';
+    let dateColKind = 'neutral';
+    let anyDateLabel = '';
+    let exactValid = false;
+    let hasValidWord = false;
+    let hasInvalidWord = false;
+    let statusChecked = false;
+    const matchedCells = [];
+
+    const cells = tr.children
+      ? Array.from(tr.children).filter((c) => c.tagName === 'TD')
+      : tr.querySelectorAll
+        ? Array.from(tr.querySelectorAll('td'))
+        : [];
+    let colIdx = 0;
+    for (let i = 0; i < cells.length; i++) {
+      const td = cells[i];
+      const span = Math.max(1, parseInt(td.getAttribute?.('colspan') || '1', 10) || 1);
+      const cellStartCol = colIdx;
+      const cellEndCol = colIdx + span - 1;
+      colIdx += span;
+      if (!isVisible(td)) continue;
+      const inp = td.querySelector?.('input[type="text"], input[type="date"]');
+      const txt = cleanText(td.innerText || td.textContent || (inp ? inp.value : '') || '');
+      const dataDate = cleanText(td.getAttribute?.('data-date') || '');
+      const title = cleanText(td.getAttribute?.('title') || '');
+      const imgEl = td.querySelector?.('img[alt], img[title]');
+      const imgMeta = imgEl
+        ? cleanText(`${imgEl.getAttribute('alt') || ''} ${imgEl.getAttribute('title') || ''}`)
+        : '';
+      const statusMeta = `${txt} ${title} ${imgMeta}`.trim();
+      const cellMeta = `${txt} ${dataDate} ${title}`.trim();
+      const kind = colKinds[cellStartCol] || 'neutral';
+      const isStartCell = strictStartCol >= 0 && cellStartCol <= strictStartCol && strictStartCol <= cellEndCol;
+      const isStatusCell = statusCol >= 0 && cellStartCol <= statusCol && statusCol <= cellEndCol;
+
+      if (statusCol >= 0) {
+        if (isStatusCell) {
+          statusChecked = true;
+          if (/^valid(?:ated)?$/i.test(txt) || /^valid(?:ated)?$/i.test(imgMeta) || /^valid(?:ated)?$/i.test(title)) {
+            exactValid = true;
+          }
+          if (/\binvalid\b/i.test(statusMeta)) hasInvalidWord = true;
+          else if (/\bvalid(?:ated)?\b/i.test(statusMeta)) hasValidWord = true;
+        }
+      } else {
+        if (/^valid(?:ated)?$/i.test(txt) || /^valid(?:ated)?$/i.test(imgMeta) || /^valid(?:ated)?$/i.test(title)) {
+          exactValid = true;
+        }
+        if (/\binvalid\b/i.test(statusMeta)) hasInvalidWord = true;
+        else if (/\bvalid(?:ated)?\b/i.test(statusMeta)) hasValidWord = true;
+      }
+
+      if (strictStartCol >= 0) {
+        if (isStartCell) {
+          if (txt || dataDate || title) {
+            anyDateLabel = txt || dataDate || title;
+          }
+          const cellMatched =
+            doesTextMatchTargetDate(txt, targetDateObj, preferDayFirst) ||
+            doesTextMatchTargetDate(dataDate, targetDateObj, preferDayFirst) ||
+            doesTextMatchTargetDate(title, targetDateObj, preferDayFirst);
+          if (cellMatched) {
+            matchedCells.push({ td, label: txt || dataDate || title, kind: 'primary_date', idx: cellStartCol });
+          }
+        }
+      } else {
+        if (!anyDateLabel && STRICT_DATE_LIKE_RE.test(cellMeta) && txt.length <= 64 && kind !== 'secondary_date') {
+          anyDateLabel = txt || dataDate;
+        }
+        const cellMatched =
+          doesTextMatchTargetDate(txt, targetDateObj, preferDayFirst) ||
+          doesTextMatchTargetDate(dataDate, targetDateObj, preferDayFirst) ||
+          doesTextMatchTargetDate(title, targetDateObj, preferDayFirst);
+        if (cellMatched) {
+          matchedCells.push({ td, label: txt || dataDate || title, kind, idx: cellStartCol });
         }
       }
     }
 
-    // 2c: Fallback to interactive date tabs/links/buttons (only when no <select>/<input> exists)
-    if (!handledDateControl) {
-      const clickableDateEl = findClickableTargetDateEl(docs, targetDateObj, preferDayFirst);
-      if (clickableDateEl) {
-        dateApplied = cleanText(clickableDateEl.innerText || clickableDateEl.textContent || '');
-        dateControlRect = getTopViewportRect(clickableDateEl);
-        datePanelRect = getDatePanelViewportRect(clickableDateEl);
-        if (!isPortalTabOrSubTabSelected(clickableDateEl)) {
-          clickTabOnce(clickableDateEl);
-          dateChanged = true;
-          const deadline = Date.now() + 4500;
-          const startedAt = Date.now();
-          let fallbackFired = false;
-          while (Date.now() < deadline) {
-            await sleep(250);
-            const refreshedDocs = collectAccessibleDocs(document);
-            const sameDateNow = findClickableTargetDateEl(refreshedDocs, targetDateObj, preferDayFirst);
-            if (sameDateNow && isPortalTabOrSubTabSelected(sameDateNow)) {
-              dateControlRect = getTopViewportRect(sameDateNow);
-              datePanelRect = getDatePanelViewportRect(sameDateNow);
-              await sleep(450);
+    if (matchedCells.length > 0) {
+      const rank = (k) => (k === 'primary_date' ? 3 : k === 'neutral' ? 2 : 0);
+      matchedCells.sort((a, b) => rank(b.kind) - rank(a.kind) || a.idx - b.idx);
+      const best = matchedCells[0];
+      dateCell = best.td;
+      dateLabel = best.label;
+      dateColKind = best.kind;
+    }
+
+    if (!anyDateLabel && strictStartCol < 0) {
+      for (const td of cells) {
+        if (!isVisible(td)) continue;
+        const txt = cleanText(td.innerText || td.textContent || '');
+        if (STRICT_DATE_LIKE_RE.test(txt) && txt.length <= 64) {
+          anyDateLabel = txt;
+          break;
+        }
+      }
+    }
+
+    const isValidRow = exactValid || (hasValidWord && !hasInvalidWord);
+    return {
+      dateCell,
+      dateLabel,
+      dateColKind,
+      anyDateLabel,
+      exactValid,
+      isValidRow,
+      hasInvalidWord,
+      matchedStartCol: strictStartCol >= 0,
+      statusChecked,
+    };
+  }
+
+  function findUploadAnchorBtn(docsList, savedUploadSelector) {
+    return (
+      findClickableBySelector(docsList, savedUploadSelector) ||
+      findIemopUploadIcon(docsList) ||
+      findClickableByPattern(docsList, UPLOAD_BTN_RE, true) ||
+      null
+    );
+  }
+
+  function hasMultiDateNestedTable(tr) {
+    if (!tr || !tr.querySelectorAll) return false;
+    const nested = tr.querySelectorAll('table');
+    if (!nested || nested.length === 0) return false;
+    for (const nt of nested) {
+      let dateRows = 0;
+      for (const ntr of Array.from(nt.rows || [])) {
+        const txt = cleanText(ntr.innerText || ntr.textContent || '');
+        if (txt && txt.length <= 160 && STRICT_DATE_LIKE_RE.test(txt)) {
+          dateRows++;
+          if (dateRows >= 2) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function inferDayFirstFromTable(tbl, fallbackDayFirst) {
+    let dayFirstVotes = 0;
+    let monthFirstVotes = 0;
+    try {
+      const txt = String(tbl?.innerText || tbl?.textContent || '').slice(0, 6000);
+      const matches = txt.match(/\b(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})\b/g) || [];
+      for (const m of matches) {
+        const p = m.split(/[-/]/).map(Number);
+        if (p[0] > 12 && p[1] <= 12) dayFirstVotes++;
+        else if (p[1] > 12 && p[0] <= 12) monthFirstVotes++;
+      }
+    } catch {}
+    if (dayFirstVotes === monthFirstVotes) return Boolean(fallbackDayFirst);
+    return dayFirstVotes > monthFirstVotes;
+  }
+
+  function findBidOfferValidDateRows(docsList, targetDateObj, preferDayFirst, uploadBtn) {
+    const matchingRows = [];
+    const allValidRows = [];
+    const allBidListDateLabels = [];
+    let bestTable = null;
+    let bestTableScore = -1;
+    let bestAnchoredTable = null;
+    let bestAnchoredScore = -1;
+    let bestSignatureTable = null;
+    let bestSignatureScore = -1;
+    let bestSignatureHeader = null;
+    let visibleTableCount = 0;
+    let dateTableCount = 0;
+    let divRowCount = 0;
+
+    const uploadRect = uploadBtn ? getTopViewportRect(uploadBtn) : null;
+    const uploadId = uploadBtn ? String(uploadBtn.id || '').trim() : '';
+    const masterPrefix = uploadId
+      ? uploadId.replace(/_(UPLOAD|FILTER|EXPORT|IMPORT|REFRESH|ADD|NEW|DELETE|EDIT|BTN|BUTTON|ICON)$/i, '')
+      : '';
+
+    for (const d of docsList) {
+      try {
+        divRowCount += d.querySelectorAll('[role="row"]').length;
+      } catch {}
+      let tables = [];
+      try {
+        tables = Array.from(d.querySelectorAll('table'));
+      } catch {
+        continue;
+      }
+      for (const tbl of tables) {
+        if (!isVisible(tbl)) continue;
+        visibleTableCount++;
+        const tblId = String(tbl.id || '').trim();
+        const tblMeta = cleanText(
+          `${tblId} ${tbl.name || ''} ${typeof tbl.className === 'string' ? tbl.className : ''}`
+        );
+        const rows = Array.from(tbl.rows || []);
+        if (rows.length === 0) continue;
+        const tblRect = getTopViewportRect(tbl);
+
+        const headerInfo = getTableHeaderInfo(tbl);
+        const isBidListSig = Boolean(headerInfo.isBidListSignature && headerInfo.startColIdx >= 0);
+
+        // Score how strongly this table is the Bid List (Status / Start / Type / Resource / Bid ID / ...)
+        let anchorScore = isBidListSig ? 900 : 0;
+        if (masterPrefix && tblId) {
+          if (tblId.toLowerCase() === masterPrefix.toLowerCase()) anchorScore += 420;
+          else if (
+            tblId.toLowerCase().startsWith(masterPrefix.toLowerCase()) &&
+            !/(upload|filter|toolbar|menu|header)/i.test(tblId)
+          ) {
+            anchorScore += 280;
+          }
+        }
+        if (uploadRect && tblRect) {
+          const horizOverlap =
+            tblRect.right >= uploadRect.left - 120 && tblRect.left <= uploadRect.right + 1100;
+          if (horizOverlap && tblRect.top >= uploadRect.top - 24 && tblRect.top <= uploadRect.bottom + 600) {
+            anchorScore += 240;
+          } else if (tblRect.bottom < uploadRect.top - 20 && anchorScore < 200) {
+            anchorScore -= 180;
+          }
+        }
+        const isAnchoredBidList = anchorScore >= 220;
+
+        const tablePreferDayFirst = inferDayFirstFromTable(tbl, preferDayFirst);
+        const tblValidRows = [];
+        const tblDateLabels = [];
+        let tblAnyDateCount = 0;
+
+        for (const tr of rows) {
+          if (!isVisible(tr)) continue;
+          if (hasMultiDateNestedTable(tr)) continue;
+          if (!tr.querySelector || !tr.querySelector('td')) continue;
+          if (tr.closest && tr.closest('thead')) continue;
+          const info = extractRowDateCellAndStatus(tr, targetDateObj, tablePreferDayFirst, headerInfo);
+          if (info.anyDateLabel && (!isBidListSig || STRICT_DATE_LIKE_RE.test(info.anyDateLabel))) {
+            tblAnyDateCount++;
+            tblDateLabels.push(info.anyDateLabel);
+          }
+          if (info.isValidRow && info.anyDateLabel) {
+            tblValidRows.push({ tr, tbl, isBidListSig, ...info });
+          }
+          if (info.dateCell) {
+            let score = 0;
+            if (isBidListSig) score += 900;
+            if (isAnchoredBidList) score += 260;
+            score += Math.max(-180, Math.min(300, anchorScore));
+            if (info.exactValid) score += 500;
+            else if (info.isValidRow) score += 320;
+            else if (info.hasInvalidWord) score -= 300;
+            if (info.dateColKind === 'primary_date') score += 220;
+            else if (info.dateColKind === 'secondary_date') score -= 260;
+            if (/NewMaster|master|bid|offer|list|grid/i.test(tblMeta)) score += 140;
+            if (
+              tr.getAttribute?.('onclick') ||
+              tr.getAttribute?.('onmousedown') ||
+              info.dateCell.getAttribute?.('onclick') ||
+              info.dateCell.getAttribute?.('onmousedown')
+            ) {
+              score += 70;
+            }
+            if (info.dateCell.querySelector?.('a, button, input[type="radio"]')) score += 50;
+            if (isDateRowSelected(tr)) score += 25;
+            matchingRows.push({ tr, tbl, tblMeta, isBidListSig, isAnchoredBidList, ...info, score });
+          }
+        }
+
+        if (tblAnyDateCount >= 1) {
+          dateTableCount++;
+        }
+
+        if (isBidListSig && tblAnyDateCount >= 1) {
+          const sigTotal = anchorScore + tblValidRows.length * 25 + tblAnyDateCount * 10;
+          if (sigTotal > bestSignatureScore) {
+            bestSignatureScore = sigTotal;
+            bestSignatureTable = tbl;
+            bestSignatureHeader = headerInfo;
+          }
+          for (const lbl of tblDateLabels) allBidListDateLabels.push(lbl);
+        }
+
+        if (isAnchoredBidList && tblAnyDateCount >= 1) {
+          const aTotal = anchorScore + tblValidRows.length * 25 + tblAnyDateCount * 10;
+          if (aTotal > bestAnchoredScore) {
+            bestAnchoredScore = aTotal;
+            bestAnchoredTable = tbl;
+          }
+          for (const lbl of tblDateLabels) allBidListDateLabels.push(lbl);
+        }
+
+        if (tblValidRows.length > 0 && tblAnyDateCount >= 1) {
+          let tScore = tblValidRows.length * 10 + tblAnyDateCount * 5 + Math.max(0, anchorScore);
+          if (/NewMaster|master|bid|offer|list|grid/i.test(tblMeta)) tScore += 150;
+          if (tScore > bestTableScore) {
+            bestTableScore = tScore;
+            bestTable = tbl;
+          }
+          for (const vr of tblValidRows) allValidRows.push(vr);
+        }
+      }
+    }
+
+    matchingRows.sort((a, b) => b.score - a.score);
+    // Strict priority: exact Bid List signature table (Status + Start + ...) matching Start column date
+    const bestValidMatch =
+      matchingRows.find((r) => r.isBidListSig && r.isValidRow) ||
+      matchingRows.find((r) => r.isBidListSig && !r.hasInvalidWord) ||
+      matchingRows.find((r) => r.isBidListSig) ||
+      (bestSignatureTable
+        ? null
+        : matchingRows.find((r) => r.isAnchoredBidList && r.isValidRow && r.dateColKind !== 'secondary_date') ||
+          matchingRows.find((r) => r.isValidRow && r.dateColKind !== 'secondary_date') ||
+          matchingRows.find((r) => r.isAnchoredBidList && !r.hasInvalidWord && r.dateColKind !== 'secondary_date') ||
+          matchingRows.find((r) => r.isAnchoredBidList && r.dateColKind !== 'secondary_date') ||
+          matchingRows.find((r) => r.isValidRow) ||
+          null);
+
+    const effectiveTable = bestSignatureTable || bestAnchoredTable || bestTable;
+    const validDateLabels = Array.from(
+      new Set(
+        bestSignatureTable
+          ? allBidListDateLabels.filter(Boolean)
+          : [...allValidRows.map((r) => r.anyDateLabel), ...allBidListDateLabels].filter(Boolean)
+      )
+    ).slice(0, 8);
+
+    // Check which row (if any) in the Bid List table is genuinely selected
+    let selectedRowInfo = null;
+    if (effectiveTable) {
+      const effDayFirst = inferDayFirstFromTable(effectiveTable, preferDayFirst);
+      const effHeaderInfo = bestSignatureTable === effectiveTable && bestSignatureHeader
+        ? bestSignatureHeader
+        : getTableHeaderInfo(effectiveTable);
+      for (const tr of Array.from(effectiveTable.rows || [])) {
+        if (!isVisible(tr) || hasMultiDateNestedTable(tr) || !tr.querySelector?.('td')) continue;
+        if (isDateRowSelected(tr)) {
+          const info = extractRowDateCellAndStatus(tr, targetDateObj, effDayFirst, effHeaderInfo);
+          selectedRowInfo = {
+            tr,
+            label: info.dateLabel || info.anyDateLabel || '',
+            matchesTarget: Boolean(info.dateCell && info.dateColKind !== 'secondary_date'),
+            isValidRow: info.isValidRow,
+          };
+          break;
+        }
+      }
+    }
+
+    return {
+      hasValidTable: allValidRows.length > 0 || Boolean(bestSignatureTable) || Boolean(bestAnchoredTable),
+      hasAnchoredBidList: Boolean(bestAnchoredTable),
+      isBidListTable: Boolean(bestSignatureTable),
+      bestTable: effectiveTable,
+      matchRow: bestValidMatch,
+      anyMatchRow: matchingRows[0] || null,
+      validDateLabels,
+      selectedRowInfo,
+      diag: {
+        uploadBtnId: uploadId || (uploadBtn ? uploadBtn.tagName : 'none'),
+        visibleTableCount,
+        dateTableCount,
+        divRowCount,
+        bidListSig: bestSignatureTable ? `Y(start=${bestSignatureHeader?.startColIdx},status=${bestSignatureHeader?.statusColIdx})` : 'N',
+        anchoredTableId: bestAnchoredTable ? bestAnchoredTable.id || bestAnchoredTable.tagName : 'none',
+        bestTableId: effectiveTable ? effectiveTable.id || effectiveTable.tagName : 'none',
+      },
+    };
+  }
+
+  function buildValidRowClickTargets(tr, dateCell) {
+    const out = [];
+    const seen = new Set();
+    const isSafeInner = (el) => {
+      if (!el || isUnsafePopupElement(el)) return false;
+      const meta = cleanText(
+        `${el.id || ''} ${el.name || ''} ${el.getAttribute?.('title') || ''} ${el.getAttribute?.('alt') || ''} ${el.getAttribute?.('aria-label') || ''}`
+      );
+      return !ROW_UNSAFE_ACTION_RE.test(meta);
+    };
+    const add = (el, skipActionFilter = false) => {
+      if (!el || seen.has(el) || !isVisible(el) || isUnsafePopupElement(el)) return;
+      if (!skipActionFilter && !isSafeInner(el)) return;
+      seen.add(el);
+      out.push(el);
+    };
+    if (tr) {
+      const radio = tr.querySelector?.('input[type="radio"]');
+      if (radio) add(radio, false);
+    }
+    if (dateCell) {
+      const innerInteractive = dateCell.querySelector?.('a, button, span[onclick], div[onclick], span[onmousedown]');
+      if (innerInteractive) add(innerInteractive, false);
+      if (dateCell.getAttribute?.('onclick') || dateCell.getAttribute?.('onmousedown')) {
+        add(dateCell, true);
+      }
+    }
+    if (tr && (tr.getAttribute?.('onclick') || tr.getAttribute?.('onmousedown'))) {
+      add(tr, true);
+    }
+    if (dateCell) add(dateCell, true);
+    if (tr) {
+      add(tr, true);
+      // Fallback: any cell with explicit onclick/onmousedown or non-action link in the row
+      try {
+        for (const td of Array.from(tr.querySelectorAll('td'))) {
+          if (td === dateCell) continue;
+          if (td.getAttribute?.('onclick') || td.getAttribute?.('onmousedown')) {
+            add(td, false);
+          } else {
+            const link = td.querySelector?.('a, span[onclick]');
+            if (link) add(link, false);
+          }
+        }
+      } catch {}
+    }
+    return out;
+  }
+
+  async function waitForBidOfferControlsReady(targetDateObj, preferDayFirst, savedUploadSelector, maxMs = 5500) {
+    const deadline = Date.now() + maxMs;
+    const startedAt = Date.now();
+    while (Date.now() < deadline) {
+      const curDocs = collectAccessibleDocs(document);
+      if (hasLoginOrSessionError(curDocs)) {
+        return { docs: curDocs, loginRequired: true };
+      }
+      const uploadBtn = findUploadAnchorBtn(curDocs, savedUploadSelector);
+      const validRows = findBidOfferValidDateRows(curDocs, targetDateObj, preferDayFirst, uploadBtn);
+      if (validRows.matchRow) {
+        await sleep(160);
+        return { docs: collectAccessibleDocs(document), loginRequired: false };
+      }
+      const hasSelect = Boolean(findBidOfferDateSelectControl(curDocs, targetDateObj, preferDayFirst));
+      const hasInput = Boolean(findBidOfferDateInputControl(curDocs));
+      const hasClickable = Boolean(findClickableTargetDateEl(curDocs, targetDateObj, preferDayFirst));
+      const elapsed = Date.now() - startedAt;
+      // Give the Bid List under Upload Bid a brief window to finish loading before settling on fallback controls
+      if ((validRows.hasValidTable && elapsed >= 1400) || ((hasSelect || hasInput || hasClickable) && elapsed >= 1800)) {
+        await sleep(180);
+        return { docs: collectAccessibleDocs(document), loginRequired: false };
+      }
+      await sleep(250);
+    }
+    return { docs: collectAccessibleDocs(document), loginRequired: false };
+  }
+
+  async function prepareBidOfferNominationView(targetDateStr) {
+    let docs = collectAccessibleDocs(document);
+    if (hasLoginOrSessionError(docs)) {
+      return {
+        ok: true,
+        loginRequired: true,
+        switchedBidOffer: false,
+        dateApplied: '',
+        actualDate: '',
+        dateMatched: false,
+        switchedNomination: false,
+        nominationFound: false,
+        nominationSelected: false,
+        errorCode: 'login_required',
+        method: 'login_required',
+      };
+    }
+
+    // Step 1: Ensure Bid/Offer main tab is active using saved Upload Bid selector (identical to Upload File)
+    const saved = await getSavedSelectors();
+    const savedUploadSelector = saved.uploadIconSelector || '';
+    const bidRes = await ensureBidOfferTab(savedUploadSelector);
+    const targetSpec = resolveComplianceTargetSpec(targetDateStr, '');
+    const targetDateObj = targetSpec.dateObj;
+    const expectedIso = [
+      targetDateObj.getFullYear(),
+      String(targetDateObj.getMonth() + 1).padStart(2, '0'),
+      String(targetDateObj.getDate()).padStart(2, '0'),
+    ].join('-');
+    const initialPreferDayFirst = inferDayFirstFromDocs(collectAccessibleDocs(document));
+
+    const ready = await waitForBidOfferControlsReady(
+      targetDateObj,
+      initialPreferDayFirst,
+      savedUploadSelector,
+      bidRes.switched ? 6000 : 4500
+    );
+    docs = ready.docs;
+    if (ready.loginRequired || hasLoginOrSessionError(docs)) {
+      return {
+        ok: true,
+        loginRequired: true,
+        switchedBidOffer: Boolean(bidRes.switched),
+        dateApplied: '',
+        actualDate: '',
+        dateMatched: false,
+        switchedNomination: false,
+        nominationFound: false,
+        nominationSelected: false,
+        errorCode: 'login_required',
+        method: 'login_required',
+      };
+    }
+
+    // Step 2: Locate the Upload Bid button and select the matching date row from the Bid List directly below it
+    const preferDayFirst = inferDayFirstFromDocs(docs);
+    let dateApplied = '';
+    let actualDate = '';
+    let dateMatched = false;
+    let dateControlKind = '';
+    let dateControlRect = null;
+    let datePanelRect = null;
+    let dateChanged = false;
+    let errorCode = '';
+    let errorMessage = '';
+
+    const uploadAnchorBtn = findUploadAnchorBtn(docs, savedUploadSelector);
+    const validRowsInfo = findBidOfferValidDateRows(docs, targetDateObj, preferDayFirst, uploadAnchorBtn);
+    const selInfo = findBidOfferDateSelectControl(docs, targetDateObj, preferDayFirst);
+    const inpInfo = findBidOfferDateInputControl(docs);
+    const clickableDateEl = findClickableTargetDateEl(docs, targetDateObj, preferDayFirst);
+
+    // Whenever the Upload Bid button OR a Valid-rows Bid List table exists under Bid/Offer,
+    // NEVER silently bypass the Bid List via a stray <input>, <select>, or static clickable element!
+    const chosenKind = validRowsInfo.matchRow
+      ? 'valid_row'
+      : validRowsInfo.hasValidTable || Boolean(uploadAnchorBtn)
+        ? 'valid_row_missing'
+        : selInfo && selInfo.matchOpt
+          ? 'select'
+          : clickableDateEl
+            ? 'clickable'
+            : inpInfo && (inpInfo.isDateType || inpInfo.hasDateCtx)
+              ? 'input'
+              : inpInfo && inpInfo.isStrongDateInput
+                ? 'input'
+                : selInfo && selInfo.isStrongDateSelect
+                  ? 'select'
+                  : selInfo
+                    ? 'select'
+                    : inpInfo
+                      ? 'input'
+                      : '';
+
+    // 2.0: Click the matching "Valid" date row under Bid/Offer
+    if (chosenKind === 'valid_row' && validRowsInfo.matchRow) {
+      dateControlKind = 'valid_row';
+      const entry = validRowsInfo.matchRow;
+      const wantLabel = entry.dateLabel || expectedIso;
+      dateControlRect = getTopViewportRect(entry.tr);
+      datePanelRect = getTopViewportRect(entry.tbl || entry.tr);
+      const targets = buildValidRowClickTargets(entry.tr, entry.dateCell);
+      const beforeRowSig = getRowVisualSignature(entry.tr);
+      const beforeDetailSig = getDetailPanelSignature(docs, datePanelRect);
+      const beforeDetailHasTarget = Boolean(
+        beforeDetailSig && doesTextMatchTargetDate(beforeDetailSig, targetDateObj, preferDayFirst)
+      );
+      const explicitlySelectedBefore =
+        isDateRowExplicitlySelected(entry.tr) &&
+        (!validRowsInfo.selectedRowInfo || validRowsInfo.selectedRowInfo.matchesTarget);
+      let clickedDesc = '';
+
+      // Always click the matching Valid row unless it is unambiguously & explicitly selected already
+      if (!explicitlySelectedBefore && targets.length > 0) {
+        clickedDesc = describeElement(targets[0]);
+        invokeElementOrRowAction(targets[0]);
+        dateChanged = true;
+        const deadline = Date.now() + 5500;
+        const startedAt = Date.now();
+        let nextTargetIdx = 1;
+        while (Date.now() < deadline) {
+          await sleep(280);
+          const curDocs = collectAccessibleDocs(document);
+          const curUploadBtn = findUploadAnchorBtn(curDocs, savedUploadSelector);
+          const liveRows = findBidOfferValidDateRows(curDocs, targetDateObj, preferDayFirst, curUploadBtn);
+          const liveEntry = liveRows.matchRow;
+          if (liveEntry) {
+            dateControlRect = getTopViewportRect(liveEntry.tr);
+            datePanelRect = getTopViewportRect(liveEntry.tbl || liveEntry.tr);
+            const liveExplicit = isDateRowExplicitlySelected(liveEntry.tr);
+            const liveSelected = isDateRowSelected(liveEntry.tr);
+            const afterRowSig = getRowVisualSignature(liveEntry.tr);
+            const afterDetailSig = getDetailPanelSignature(curDocs, datePanelRect);
+            const rowStateChanged = Boolean(beforeRowSig && afterRowSig && afterRowSig !== beforeRowSig);
+            const detailTargetAppeared = Boolean(
+              !beforeDetailHasTarget &&
+                afterDetailSig &&
+                doesTextMatchTargetDate(afterDetailSig, targetDateObj, preferDayFirst)
+            );
+            const otherSelected = Boolean(liveRows.selectedRowInfo && !liveRows.selectedRowInfo.matchesTarget);
+
+            if ((liveExplicit || rowStateChanged || detailTargetAppeared || (liveSelected && !beforeRowSig)) && !otherSelected) {
+              dateMatched = true;
+              dateApplied = liveEntry.dateLabel || wantLabel;
+              actualDate = dateApplied;
+              await sleep(420);
               break;
             }
-            if (!fallbackFired && Date.now() - startedAt >= 1100) {
-              fallbackFired = true;
-              clickTabFallback(sameDateNow || clickableDateEl);
+          }
+          if (nextTargetIdx < targets.length && Date.now() - startedAt >= 1200 * nextTargetIdx) {
+            clickedDesc = describeElement(targets[nextTargetIdx]);
+            invokeElementOrRowAction(targets[nextTargetIdx]);
+            nextTargetIdx++;
+          }
+        }
+        if (!dateMatched) {
+          const finalDocs = collectAccessibleDocs(document);
+          const finalUploadBtn = findUploadAnchorBtn(finalDocs, savedUploadSelector);
+          const finalRows = findBidOfferValidDateRows(finalDocs, targetDateObj, preferDayFirst, finalUploadBtn);
+          actualDate =
+            finalRows.selectedRowInfo?.label ||
+            finalRows.validDateLabels.join(', ') ||
+            wantLabel;
+          errorCode = 'date_mismatch';
+          errorMessage = `Clicked the Bid List date row for ${wantLabel} (${clickedDesc || 'row'}) under Upload Bid, but the row did not confirm selection (selected: "${actualDate}"${
+            finalRows.validDateLabels.length > 0 ? `; Bid List dates: ${finalRows.validDateLabels.join(', ')}` : ''
+          }).`;
+        }
+      } else if (explicitlySelectedBefore) {
+        dateMatched = true;
+        dateApplied = wantLabel;
+        actualDate = wantLabel;
+      } else {
+        errorCode = 'date_mismatch';
+        errorMessage = `Found the Valid row for ${wantLabel} on MPI Bid/Offer, but found no clickable target inside that row.`;
+      }
+    }
+
+    if (chosenKind === 'valid_row_missing') {
+      dateControlKind = 'valid_row';
+      actualDate = validRowsInfo.selectedRowInfo?.label || validRowsInfo.validDateLabels.join(', ');
+      dateMatched = false;
+      errorCode = 'date_not_available';
+      errorMessage = `No Valid row matching ${expectedIso} (app Forecast Date) was found under MPI Bid/Offer.${
+        validRowsInfo.validDateLabels.length > 0
+          ? ` Valid dates found: ${validRowsInfo.validDateLabels.join(', ')}.`
+          : ''
+      }`;
+    }
+
+    // 2a: <select> with date options in Date Panel
+    if (chosenKind === 'select' && selInfo) {
+      dateControlKind = 'select';
+      dateControlRect = getTopViewportRect(selInfo.sel);
+      datePanelRect = getDatePanelViewportRect(selInfo.sel);
+      if (!selInfo.matchOpt) {
+        actualDate = selInfo.currentText;
+        dateMatched = false;
+        errorCode = 'date_not_available';
+        errorMessage = `Date ${expectedIso} is not available in the MPI date dropdown (currently showing "${actualDate || 'unknown'}").`;
+      } else {
+        const wantLabel = cleanText(selInfo.matchOpt.textContent || selInfo.matchOpt.value || '');
+        if (selInfo.sel.value !== selInfo.matchOpt.value) {
+          setNativeControlValue(selInfo.sel, selInfo.matchOpt.value);
+          dateChanged = true;
+          await sleep(650);
+          const midDocs = collectAccessibleDocs(document);
+          const midVerify = verifyLiveBidOfferDate(midDocs, targetDateObj, preferDayFirst, 'select');
+          if (!midVerify.matched) {
+            const refreshBtn = findSafeBidOfferRefreshBtn(midDocs, datePanelRect, dateControlRect);
+            if (refreshBtn) {
+              triggerElementClick(refreshBtn);
+              await sleep(750);
+            }
+          }
+        }
+        const postDeadline = Date.now() + (dateChanged ? 3500 : 250);
+        while (Date.now() <= postDeadline) {
+          const curDocs = collectAccessibleDocs(document);
+          const check = verifyLiveBidOfferDate(curDocs, targetDateObj, preferDayFirst, 'select');
+          actualDate = check.actualDate;
+          if (check.matched) {
+            dateMatched = true;
+            dateApplied = check.actualDate || wantLabel;
+            const liveSel = findBidOfferDateSelectControl(curDocs, targetDateObj, preferDayFirst);
+            if (liveSel) {
+              dateControlRect = getTopViewportRect(liveSel.sel);
+              datePanelRect = getDatePanelViewportRect(liveSel.sel);
+            }
+            break;
+          }
+          await sleep(250);
+        }
+        if (!dateMatched) {
+          errorCode = 'date_mismatch';
+          errorMessage = `MPI date dropdown did not stay on ${expectedIso} (currently showing "${actualDate || 'unknown'}").`;
+        }
+      }
+    }
+
+    // 2b: <input type="date"> or text date input in Date Panel
+    if (chosenKind === 'input' && inpInfo) {
+      dateControlKind = 'input';
+      dateControlRect = getTopViewportRect(inpInfo.el);
+      datePanelRect = getDatePanelViewportRect(inpInfo.el);
+      const inputDayFirst = inferInputDayFirst(inpInfo.el, preferDayFirst);
+      const formatted = formatTodayForControl(inpInfo.el, targetDateObj, inpInfo.ctx, inputDayFirst);
+      const alreadyMatch = doesTextMatchTargetDate(inpInfo.el.value || '', targetDateObj, inputDayFirst);
+      if (!alreadyMatch && cleanText(inpInfo.el.value || '') !== formatted.value) {
+        setDatePickerControlValue(inpInfo.el, targetDateObj, formatted.value);
+        dateChanged = true;
+        await sleep(300);
+        let curDocs = collectAccessibleDocs(document);
+        let midVerify = verifyLiveBidOfferDate(curDocs, targetDateObj, preferDayFirst, 'input');
+        // If readonly/JS calendar didn't stick, try picking the date from its popup calendar
+        if (!midVerify.matched) {
+          const liveInp = findBidOfferDateInputControl(curDocs);
+          if (liveInp) {
+            await trySelectDateViaCalendarPopup(liveInp.el, targetDateObj, preferDayFirst);
+          }
+        }
+        curDocs = collectAccessibleDocs(document);
+        const refreshBtn = findSafeBidOfferRefreshBtn(curDocs, datePanelRect, dateControlRect);
+        if (refreshBtn) {
+          triggerElementClick(refreshBtn);
+          await sleep(750);
+        } else {
+          await sleep(550);
+        }
+      }
+      const postDeadline = Date.now() + (dateChanged ? 3500 : 250);
+      while (Date.now() <= postDeadline) {
+        const curDocs = collectAccessibleDocs(document);
+        const check = verifyLiveBidOfferDate(curDocs, targetDateObj, preferDayFirst, 'input');
+        actualDate = check.actualDate;
+        if (check.matched) {
+          dateMatched = true;
+          dateApplied = check.actualDate || formatted.value;
+          const liveInp = findBidOfferDateInputControl(curDocs);
+          if (liveInp) {
+            dateControlRect = getTopViewportRect(liveInp.el);
+            datePanelRect = getDatePanelViewportRect(liveInp.el);
+          }
+          break;
+        }
+        await sleep(250);
+      }
+      // Final calendar popup attempt before giving up
+      if (!dateMatched) {
+        const liveInp = findBidOfferDateInputControl(collectAccessibleDocs(document));
+        if (liveInp) {
+          const picked = await trySelectDateViaCalendarPopup(liveInp.el, targetDateObj, preferDayFirst);
+          if (picked) {
+            dateChanged = true;
+            const postDocs = collectAccessibleDocs(document);
+            const refreshBtn = findSafeBidOfferRefreshBtn(postDocs, datePanelRect, dateControlRect);
+            if (refreshBtn) {
+              triggerElementClick(refreshBtn);
+              await sleep(750);
+            }
+            const finalInpCheck = verifyLiveBidOfferDate(collectAccessibleDocs(document), targetDateObj, preferDayFirst, 'input');
+            actualDate = finalInpCheck.actualDate;
+            if (finalInpCheck.matched) {
+              dateMatched = true;
+              dateApplied = finalInpCheck.actualDate || formatted.value;
             }
           }
         }
       }
+      if (!dateMatched) {
+        errorCode = 'date_mismatch';
+        errorMessage = `MPI date picker did not update to ${expectedIso} (currently showing "${actualDate || 'empty'}").`;
+      }
+    }
+
+    // 2c: Fallback to interactive date tabs/links/buttons
+    if (chosenKind === 'clickable' && clickableDateEl) {
+      dateControlKind = 'clickable';
+      const wantLabel = cleanText(clickableDateEl.innerText || clickableDateEl.textContent || '');
+      dateControlRect = getTopViewportRect(clickableDateEl);
+      datePanelRect = getDatePanelViewportRect(clickableDateEl);
+      if (!isPortalTabOrSubTabSelected(clickableDateEl)) {
+        clickTabOnce(clickableDateEl);
+        dateChanged = true;
+        const deadline = Date.now() + 5000;
+        const startedAt = Date.now();
+        let fallbackFired = false;
+        while (Date.now() < deadline) {
+          await sleep(250);
+          const refreshedDocs = collectAccessibleDocs(document);
+          const sameDateNow = findClickableTargetDateEl(refreshedDocs, targetDateObj, preferDayFirst);
+          if (sameDateNow && isPortalTabOrSubTabSelected(sameDateNow)) {
+            dateControlRect = getTopViewportRect(sameDateNow);
+            datePanelRect = getDatePanelViewportRect(sameDateNow);
+            dateMatched = true;
+            dateApplied = cleanText(sameDateNow.innerText || sameDateNow.textContent || '') || wantLabel;
+            actualDate = dateApplied;
+            await sleep(450);
+            break;
+          }
+          if (!fallbackFired && Date.now() - startedAt >= 1100) {
+            fallbackFired = true;
+            clickTabFallback(sameDateNow || clickableDateEl);
+          }
+        }
+      } else {
+        dateMatched = true;
+        dateApplied = wantLabel;
+        actualDate = wantLabel;
+      }
+      if (!dateMatched) {
+        errorCode = 'date_mismatch';
+        errorMessage = `Clicked date "${wantLabel}" in MPI, but it did not become active.`;
+      }
+    }
+
+    if (!dateControlKind) {
+      errorCode = 'date_not_found';
+      errorMessage = `Could not find a date picker or date tab matching ${expectedIso} on MPI Bid/Offer.`;
+    }
+
+    // Stop early if the requested date could not be matched — do NOT proceed to screenshot on wrong date
+    if (!dateMatched) {
+      const diagInfo = validRowsInfo.diag || {};
+      let rowSample = 'none';
+      try {
+        const sampleTbl = validRowsInfo.bestTable;
+        if (sampleTbl && sampleTbl.rows) {
+          const sampleRows = [];
+          for (const tr of Array.from(sampleTbl.rows)) {
+            if (!isVisible(tr) || !tr.querySelector?.('td')) continue;
+            const c = Array.from(tr.querySelectorAll('td')).slice(0, 5).map((td) => cleanText(td.innerText || td.textContent || '').slice(0, 18)).filter(Boolean).join('|');
+            if (c) sampleRows.push(`${tr.id || tr.className || 'tr'}:${c}`);
+            if (sampleRows.length >= 2) break;
+          }
+          if (sampleRows.length > 0) rowSample = sampleRows.join(';').slice(0, 140);
+        }
+      } catch {}
+      const diagTail = ` [diag: ver=${CONTENT_VERSION}, bidTab=${bidRes.foundTab ? (bidRes.switched ? 'switched' : 'ready') : 'missing'}, upload=${diagInfo.uploadBtnId || 'none'}, sig=${diagInfo.bidListSig || 'N'}, kind=${chosenKind || 'none'}, tbls=${diagInfo.visibleTableCount ?? '?'}, dateTbls=${diagInfo.dateTableCount ?? '?'}, divRows=${diagInfo.divRowCount ?? '?'}, anchored=${diagInfo.anchoredTableId || 'none'}, bestTbl=${diagInfo.bestTableId || 'none'}, sel=${validRowsInfo.selectedRowInfo?.label || 'none'}, dates=${(validRowsInfo.validDateLabels || []).slice(0, 4).join('/') || 'none'}, sample=${rowSample}]`;
+      return {
+        ok: true,
+        loginRequired: false,
+        switchedBidOffer: Boolean(bidRes.switched),
+        dateApplied,
+        actualDate,
+        dateMatched: false,
+        switchedNomination: false,
+        nominationFound: false,
+        nominationSelected: false,
+        errorCode: errorCode || 'date_mismatch',
+        message: `${errorMessage || `MPI date did not match ${expectedIso}.`}${diagTail}`,
+        method: [
+          bidRes.switched ? 'bid_offer' : 'bid_offer_ready',
+          errorCode || 'date_mismatch',
+        ].join('|'),
+      };
     }
 
     // Step 3: Select the Nomination / Nominations tab directly below the Date Panel
@@ -4303,19 +6001,33 @@
         loginRequired: true,
         switchedBidOffer: Boolean(bidRes.switched),
         dateApplied,
+        actualDate,
+        dateMatched,
         switchedNomination: false,
         nominationFound: false,
+        nominationSelected: false,
+        errorCode: 'login_required',
         method: 'login_required',
       };
     }
 
-    const nomEl = findNominationsSubTabEl(docs, dateControlRect, datePanelRect);
+    let nomEl = findNominationsSubTabEl(docs, dateControlRect, datePanelRect);
+    if (!nomEl) {
+      const waitNomDeadline = Date.now() + 3000;
+      while (Date.now() < waitNomDeadline && !nomEl) {
+        await sleep(250);
+        docs = collectAccessibleDocs(document);
+        nomEl = findNominationsSubTabEl(docs, dateControlRect, datePanelRect);
+      }
+    }
+
     let switchedNomination = false;
+    let nominationSelected = false;
     if (nomEl) {
       if (!isPortalTabOrSubTabSelected(nomEl) || dateChanged) {
         clickTabOnce(nomEl);
         switchedNomination = true;
-        const nomDeadline = Date.now() + 4500;
+        const nomDeadline = Date.now() + 4800;
         const nomStartedAt = Date.now();
         let nomFallback = false;
         while (Date.now() < nomDeadline) {
@@ -4323,7 +6035,8 @@
           const nowDocs = collectAccessibleDocs(document);
           const nowNomEl = findNominationsSubTabEl(nowDocs, dateControlRect, datePanelRect);
           if (nowNomEl && isPortalTabOrSubTabSelected(nowNomEl)) {
-            await sleep(500);
+            nominationSelected = true;
+            await sleep(450);
             break;
           }
           if (!nomFallback && Date.now() - nomStartedAt >= 1100) {
@@ -4331,7 +6044,44 @@
             clickTabFallback(nowNomEl || nomEl);
           }
         }
+      } else {
+        nominationSelected = true;
       }
+    }
+
+    // Final verification: ensure date STILL matches expected target after opening Nominations
+    docs = collectAccessibleDocs(document);
+    if (dateControlKind === 'valid_row') {
+      const finalUploadBtn = findUploadAnchorBtn(docs, savedUploadSelector);
+      const finalRows = findBidOfferValidDateRows(docs, targetDateObj, preferDayFirst, finalUploadBtn);
+      if (finalRows.selectedRowInfo) {
+        if (finalRows.selectedRowInfo.label) actualDate = finalRows.selectedRowInfo.label;
+        if (!finalRows.selectedRowInfo.matchesTarget) {
+          dateMatched = false;
+          errorCode = 'date_mismatch';
+          errorMessage = `MPI selected date row changed after opening Nominations (expected ${expectedIso}, currently selected "${actualDate || 'unknown'}").`;
+        }
+      } else if (!finalRows.matchRow) {
+        dateMatched = false;
+        errorCode = 'date_mismatch';
+        errorMessage = `Valid row for ${expectedIso} is no longer visible after opening Nominations.`;
+      }
+    } else if (dateControlKind) {
+      const finalCheck = verifyLiveBidOfferDate(docs, targetDateObj, preferDayFirst, dateControlKind);
+      if (finalCheck.actualDate) {
+        actualDate = finalCheck.actualDate;
+      }
+      if (!finalCheck.matched) {
+        dateMatched = false;
+        errorCode = 'date_mismatch';
+        errorMessage = `MPI date changed after opening Nominations (expected ${expectedIso}, currently showing "${actualDate || 'unknown'}").`;
+      }
+    }
+
+    if (dateMatched && !nomEl) {
+      const diagInfo = validRowsInfo.diag || {};
+      errorCode = 'nomination_missing';
+      errorMessage = `Selected ${expectedIso}, but could not find the Nominations tab in MPI Bid/Offer. [diag: ver=${CONTENT_VERSION}, upload=${diagInfo.uploadBtnId || 'none'}, kind=${dateControlKind || 'none'}, anchored=${diagInfo.anchoredTableId || 'none'}]`;
     }
 
     return {
@@ -4339,12 +6089,21 @@
       loginRequired: false,
       switchedBidOffer: Boolean(bidRes.switched),
       dateApplied,
+      actualDate,
+      dateMatched,
       switchedNomination,
       nominationFound: Boolean(nomEl),
+      nominationSelected,
+      errorCode,
+      message: errorMessage,
       method: [
         bidRes.switched ? 'bid_offer' : 'bid_offer_ready',
-        dateApplied ? `date:${dateApplied}` : 'date_keep',
-        nomEl ? (switchedNomination ? 'nomination_clicked' : 'nomination_ready') : 'nomination_missing',
+        dateMatched ? `date_ok:${dateApplied}` : `date_bad:${actualDate || 'none'}`,
+        nomEl
+          ? switchedNomination
+            ? 'nomination_clicked'
+            : 'nomination_ready'
+          : 'nomination_missing',
       ].join('|'),
     };
   }
@@ -4689,14 +6448,11 @@
         try {
           const docs = collectAccessibleDocs(document);
           const locHref = window.location.href || '';
-          if (/\/logon\.do\b|\/login\b/i.test(locHref)) {
-            return { ok: false, skipped: true, loginRequired: true, serverHit: false, method: 'login_page' };
-          }
-          if (hasLoginOrSessionError(docs)) {
+          if (/\/logon\.do\b|\/login\b/i.test(locHref) || hasLoginOrSessionError(docs)) {
             return { ok: false, skipped: true, loginRequired: true, serverHit: false, method: 'login_page' };
           }
 
-          // Check whether a file is currently attached waiting for manual Submit
+          // Never click Refresh Current Display while a file is attached or an Upload & Submit dialog is open
           const hasPendingFile = docs.some((d) => {
             try {
               return Array.from(d.querySelectorAll('input[type="file"]')).some(
@@ -4706,174 +6462,53 @@
               return false;
             }
           });
-
-          // Check whether an Upload & Submit dialog is open right now (never click Refresh over an open upload dialog)
-          const hasDialogOpen = hasUploadSubmitDialog(docs);
-
-          // Always dispatch harmless passive activity across EVERY accessible document/iframe
-          // so client-side idle timers listening on document, body, or inside frames reset cleanly.
-          const dispatchPassiveActivity = () => {
-            for (const d of docs) {
-              try {
-                const dWin = d.defaultView || window;
-                const docTarget = d.body || d.documentElement;
-                const evtOpts = { bubbles: true, cancelable: true, view: dWin };
-                d.dispatchEvent(new dWin.MouseEvent('mousemove', evtOpts));
-                if (docTarget) {
-                  docTarget.dispatchEvent(new dWin.MouseEvent('mousemove', evtOpts));
-                  docTarget.dispatchEvent(new dWin.MouseEvent('mousedown', evtOpts));
-                  docTarget.dispatchEvent(new dWin.MouseEvent('mouseup', evtOpts));
-                  docTarget.dispatchEvent(new dWin.Event('scroll', { bubbles: false, cancelable: false }));
-                }
-              } catch {
-                // ignore frame dispatch error
-              }
-            }
-          };
-
-          const looksLikeExpiredHtml = (text) => {
-            const sample = String(text || '').slice(0, 3000);
-            if (!sample) return false;
-            return (
-              /login\s+session\s+error|session\s+(?:has\s+)?expired|invalid\s+session/i.test(sample) ||
-              (/<input[^>]+type\s*=\s*["']?password["']?/i.test(sample) && /j_username|j_password|logon\.do/i.test(sample))
-            );
-          };
-
-          // Collect same-origin URLs from both accessible child frames (where ABB/IEMOP apps often live)
-          // and the top window URL.
-          const collectSameOriginPingTargets = () => {
-            const seen = new Set();
-            const targets = [];
-            const pushIfSameOrigin = (rawUrl, winRef) => {
-              try {
-                if (!rawUrl || !/^https?:/i.test(rawUrl)) return;
-                if (/\/logon\.do\b|\/login\b|\/logout\b|\/logoff\b/i.test(rawUrl)) return;
-                const u = new URL(rawUrl);
-                if (u.origin !== window.location.origin) return;
-                const cleanUrl = `${u.origin}${u.pathname}${u.search}`;
-                if (seen.has(cleanUrl)) return;
-                seen.add(cleanUrl);
-                targets.push({ url: cleanUrl, winRef: winRef || window });
-              } catch {}
-            };
-            for (const d of docs) {
-              if (d !== document) {
-                try {
-                  pushIfSameOrigin(d.location && d.location.href, d.defaultView || window);
-                } catch {}
-              }
-            }
-            pushIfSameOrigin(locHref, window);
-            return targets;
-          };
-
-          // Helper: silent page-world same-origin XHR GET (reuses the tab's own TLS/mTLS socket & JSESSIONID cookie;
-          // NEVER uses extension-context fetch() so it won't spawn a separate TLS session or cert modal).
-          // Omits X-Requested-With so legacy Struts/Java/ABB .do endpoints treat it like a normal authenticated request.
-          const sendSingleXhrGet = (urlStr, winRef) =>
-            new Promise((resolve) => {
-              try {
-                const rawWin = (winRef && (winRef.wrappedJSObject || winRef)) || window.wrappedJSObject || window;
-                const XhrCtor = rawWin.XMLHttpRequest || (window.wrappedJSObject && window.wrappedJSObject.XMLHttpRequest);
-                if (typeof XhrCtor !== 'function') {
-                  resolve({ ok: false, loginRequired: false });
-                  return;
-                }
-                const xhr = new XhrCtor();
-                xhr.open('GET', urlStr, true);
-                xhr.timeout = 5000;
-                try {
-                  xhr.setRequestHeader('Cache-Control', 'no-cache');
-                  xhr.setRequestHeader('Pragma', 'no-cache');
-                } catch {
-                  // ignore restricted header error
-                }
-                let done = false;
-                const finish = (result) => {
-                  if (done) return;
-                  done = true;
-                  resolve(result);
-                };
-                xhr.onload = () => {
-                  try {
-                    const status = Number(xhr.status) || 0;
-                    const finalUrl = String(xhr.responseURL || '');
-                    const redirectedToLogin = /\/logon\.do\b|\/login\b/i.test(finalUrl);
-                    const bodyExpired = looksLikeExpiredHtml(xhr.responseText || '');
-                    if (redirectedToLogin || bodyExpired) {
-                      finish({ ok: false, loginRequired: true, serverHit: true });
-                      return;
-                    }
-                    if (status >= 200 && status < 400) {
-                      finish({ ok: true, loginRequired: false, serverHit: true });
-                    } else {
-                      finish({ ok: false, loginRequired: status === 401 || status === 403, serverHit: status > 0 });
-                    }
-                  } catch {
-                    finish({ ok: false, loginRequired: false, serverHit: false });
-                  }
-                };
-                xhr.onerror = () => finish({ ok: false, loginRequired: false, serverHit: false });
-                xhr.ontimeout = () => finish({ ok: false, loginRequired: false, serverHit: false });
-                xhr.send();
-                setTimeout(() => finish({ ok: false, loginRequired: false, serverHit: false }), 5500);
-              } catch {
-                resolve({ ok: false, loginRequired: false, serverHit: false });
-              }
-            });
-
-          const sendPageSameOriginKeepAlive = async () => {
-            const now = Date.now();
-            if (window.__urcKeepAliveXhrCooldownUntil && now < window.__urcKeepAliveXhrCooldownUntil) {
-              return { ok: false, loginRequired: false, serverHit: false };
-            }
-            const targets = collectSameOriginPingTargets();
-            let sawLoginRequired = false;
-            let anyServerHit = false;
-            for (const t of targets) {
-              const res = await sendSingleXhrGet(t.url, t.winRef);
-              if (res.serverHit) anyServerHit = true;
-              if (res.ok) {
-                window.__urcKeepAliveXhrCooldownUntil = 0;
-                return { ok: true, loginRequired: false, serverHit: true };
-              }
-              if (res.loginRequired) {
-                sawLoginRequired = true;
-              }
-            }
-            // Short 30s cooldown on hard failure so Keep-Alive recovers quickly instead of stalling 3 minutes
-            window.__urcKeepAliveXhrCooldownUntil = Date.now() + 30 * 1000;
-            return { ok: false, loginRequired: sawLoginRequired, serverHit: anyServerHit };
-          };
-
-          dispatchPassiveActivity();
-
-          // 1. Always run a real lightweight same-origin page-world GET XHR first to extend server JSESSIONID
-          // (safe even when a file is attached or Upload & Submit dialog is open; zero cert popups).
-          const xhrRes = await sendPageSameOriginKeepAlive();
-          if (xhrRes.loginRequired) {
-            return {
-              ok: false,
-              loginRequired: true,
-              serverHit: xhrRes.serverHit,
-              method: 'session_expired',
-            };
+          if (hasPendingFile || hasUploadSubmitDialog(docs)) {
+            return { ok: true, skipped: true, serverHit: false, loginRequired: false, method: 'upload_open' };
           }
 
-          // 2. If safe (no attached file and no open upload dialog), also click a genuine Refresh/Reload/Retrieve
-          // button so any separate UI-level idle timer or portal viewstate/CSRF token refreshes too.
-          let clickedRefresh = false;
-          if (!hasPendingFile && !hasDialogOpen) {
-            const SAFE_KEEP_ALIVE_RE =
-              /\b(refresh|reload|retrieve|search|query|refresh\s*data|refresh\s*now)\b/i;
-            const UNSAFE_KEEP_ALIVE_RE =
-              /filter|\b(upload|submit|save|delete|remove|clear|cancel|close|logout|logoff|log\s*out|login|log\s*in|sign\s*out|export|download|print|help|detail|details|popup|modal|reset|window\.open|openwindow|showmodaldialog)\b/i;
+          const MAIN_TAB_RE =
+            /^(markets?|bids?\s*(?:\/|&)?\s*offers?|market\s*results?(?:\s*(?:\/|&)?\s*compliance)?|compliance|ftr)$/i;
+          const EXACT_REFRESH_CURRENT_RE = /\brefresh\s+current\s+display\b/i;
+          const PARTIAL_REFRESH_CURRENT_RE = /\b(refresh\s+current|current\s+display)\b/i;
+          const REFRESH_ONLY_RE = /\brefresh\b/i;
+          const UNSAFE_KEEP_ALIVE_RE =
+            /filter|\b(upload|submit|save|delete|remove|clear|cancel|close|logout|logoff|log\s*out|login|log\s*in|sign\s*out|export|download|print|help|detail|details|popup|modal|reset|search|query|retrieve|auto|window\.open|openwindow|showmodaldialog)\b/i;
+
+          // Locate the top edge (tabBarTop) of the main tab strip (Market, Bid/Offer, Market Result/Compliance, FTR)
+          const findMainTabBarTop = (d) => {
+            let minTop = null;
+            let matchedCount = 0;
+            const tabSel =
+              '.TabMenuItem, .TabMenuItemSelected, [id^="Menu."], [role="tab"], .nav-tabs a, .nav-tabs li, div, li, td, a, button, span';
+            let els = [];
+            try {
+              els = d.querySelectorAll(tabSel);
+            } catch {
+              return null;
+            }
+            for (const el of els) {
+              try {
+                if (!isVisible(el)) continue;
+                const rect = el.getBoundingClientRect();
+                if (rect.width < 18 || rect.width > 280 || rect.height < 12 || rect.height > 75) continue;
+                const txt = cleanText(el.innerText || el.textContent || '');
+                if (!txt || txt.length > 42 || !MAIN_TAB_RE.test(txt)) continue;
+                if (rect.top > 260) continue;
+                matchedCount++;
+                if (minTop === null || rect.top < minTop) minTop = rect.top;
+              } catch {}
+            }
+            return matchedCount >= 1 ? minTop : null;
+          };
+
+          const findRefreshCurrentDisplayBtn = () => {
             const btnSel =
-              'button, input[type="button"], input[type="submit"], input[type="image"], a, [role="button"], [id*="refresh" i], [id*="reload" i], [title*="refresh" i], [title*="reload" i], [alt*="refresh" i], img[title], div[title], [onclick*="refresh" i]';
+              '[title*="refresh" i], [alt*="refresh" i], [aria-label*="refresh" i], [id*="refresh" i], [name*="refresh" i], [onclick*="refresh" i], button, input[type="button"], input[type="submit"], input[type="image"], a, [role="button"], img';
             let bestBtn = null;
             let bestScore = -1;
+
             for (const d of docs) {
+              const tabBarTop = findMainTabBarTop(d);
               let els = [];
               try {
                 els = d.querySelectorAll(btnSel);
@@ -4881,58 +6516,106 @@
                 continue;
               }
               for (const el of els) {
-                if (!isVisible(el) || isUnsafePopupElement(el)) continue;
-                const rect = el.getBoundingClientRect();
-                if (rect.width > 240 || rect.height > 75 || rect.width < 10 || rect.height < 10) continue;
+                try {
+                  if (!isVisible(el) || isUnsafePopupElement(el)) continue;
+                  const rect = el.getBoundingClientRect();
+                  if (rect.width < 8 || rect.height < 8 || rect.width > 280 || rect.height > 80) continue;
 
-                const visibleLabel = cleanText(
-                  el.value ||
-                    el.innerText ||
-                    el.textContent ||
-                    el.getAttribute('title') ||
-                    el.getAttribute('alt') ||
-                    el.getAttribute('aria-label') ||
-                    ''
-                );
-                const sig = cleanText(
-                  `${visibleLabel} ${el.id || ''} ${el.name || ''} ${String(el.getAttribute('onclick') || '')}`
-                );
-                if (!sig || sig.length > 180) continue;
-                if (UNSAFE_KEEP_ALIVE_RE.test(sig)) continue;
-                if (!SAFE_KEEP_ALIVE_RE.test(sig)) continue;
+                  // Include nested img attributes (MPI often wraps <img title="Refresh Current Display"> inside <a>/<td>)
+                  let childMeta = '';
+                  try {
+                    const childImg = el.querySelector && el.querySelector('img[title], img[alt], img[aria-label]');
+                    if (childImg) {
+                      childMeta = [
+                        childImg.getAttribute('title') || '',
+                        childImg.getAttribute('alt') || '',
+                        childImg.getAttribute('aria-label') || '',
+                      ].join(' ');
+                    }
+                  } catch {}
 
-                let score = 0;
-                if (/_REFRESH$/i.test(el.id || '')) score += 130;
-                else if (/\brefresh\b/i.test(visibleLabel)) score += 110;
-                else if (/\breload\b/i.test(visibleLabel)) score += 95;
-                else if (/\bretrieve\b/i.test(visibleLabel)) score += 85;
-                else if (/\b(search|query)\b/i.test(visibleLabel)) score += 70;
-                else score += 50;
-                const tag = (el.tagName || '').toLowerCase();
-                if (tag === 'button' || tag === 'input' || el.getAttribute('role') === 'button') score += 20;
-                if (score > bestScore) {
-                  bestScore = score;
-                  bestBtn = el;
-                }
+                  const label = cleanText(
+                    [
+                      el.value || '',
+                      el.innerText || '',
+                      el.textContent || '',
+                      el.getAttribute ? el.getAttribute('title') || '' : '',
+                      el.getAttribute ? el.getAttribute('alt') || '' : '',
+                      el.getAttribute ? el.getAttribute('aria-label') || '' : '',
+                      childMeta,
+                    ].join(' ')
+                  );
+                  const sig = cleanText(
+                    `${label} ${el.id || ''} ${el.name || ''} ${
+                      el.getAttribute ? String(el.getAttribute('onclick') || '') : ''
+                    }`
+                  );
+                  if (!sig || sig.length > 220) continue;
+                  if (UNSAFE_KEEP_ALIVE_RE.test(sig)) continue;
+
+                  const isExact = EXACT_REFRESH_CURRENT_RE.test(sig);
+                  const isPartial = !isExact && PARTIAL_REFRESH_CURRENT_RE.test(sig);
+                  const isPlainRefresh = !isExact && !isPartial && REFRESH_ONLY_RE.test(sig);
+                  if (!isExact && !isPartial && !isPlainRefresh) continue;
+
+                  const isAboveMainTabs =
+                    tabBarTop !== null
+                      ? rect.bottom <= tabBarTop + 18
+                      : rect.top < 95 && rect.bottom < 125;
+
+                  // For non-exact matches, strictly require sitting above the main tabs
+                  if (!isExact && !isAboveMainTabs) continue;
+
+                  let score = 0;
+                  if (isExact) score += 500;
+                  else if (isPartial) score += 250;
+                  else score += 100;
+
+                  if (isAboveMainTabs) score += 150;
+                  else if (rect.top < 140) score += 60;
+
+                  const tag = (el.tagName || '').toLowerCase();
+                  if (
+                    tag === 'button' ||
+                    tag === 'input' ||
+                    tag === 'a' ||
+                    (el.getAttribute && (el.getAttribute('role') === 'button' || el.getAttribute('onclick')))
+                  ) {
+                    score += 25;
+                  }
+
+                  if (score > bestScore) {
+                    bestScore = score;
+                    bestBtn = el;
+                  }
+                } catch {}
               }
             }
+            return bestBtn;
+          };
 
-            if (bestBtn) {
-              clickedRefresh = triggerElementClick(bestBtn);
-            }
-          }
-
-          if (xhrRes.ok && clickedRefresh) {
-            return { ok: true, method: 'xhr+refresh_btn', serverHit: true, loginRequired: false };
-          }
-          if (xhrRes.ok) {
-            return { ok: true, method: 'same_origin_xhr', serverHit: true, loginRequired: false };
-          }
-          if (clickedRefresh) {
-            return { ok: true, method: 'refresh_btn', serverHit: true, loginRequired: false };
+          const refreshCurrentBtn = findRefreshCurrentDisplayBtn();
+          if (!refreshCurrentBtn) {
+            return {
+              ok: false,
+              skipped: true,
+              serverHit: false,
+              loginRequired: false,
+              method: 'refresh_btn_not_found',
+            };
           }
 
-          return { ok: true, method: 'passive_activity', serverHit: false, loginRequired: false };
+          const clicked = triggerElementClick(refreshCurrentBtn);
+          if (clicked) {
+            return { ok: true, method: 'refresh_current_display', serverHit: true, loginRequired: false };
+          }
+          return {
+            ok: false,
+            skipped: true,
+            serverHit: false,
+            loginRequired: false,
+            method: 'refresh_click_failed',
+          };
         } catch {
           return { ok: false, skipped: true, serverHit: false };
         }

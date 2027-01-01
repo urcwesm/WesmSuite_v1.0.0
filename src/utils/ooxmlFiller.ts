@@ -666,19 +666,24 @@ export async function buildSerWorkbooksFromTemplate(params: {
   unit: UnitSpec;
   data: SerFormData;
   startDt: Date;
-  endDt: Date;
-}): Promise<{ annexBytes: Uint8Array; serBytes: Uint8Array; resumptionBytes: Uint8Array }> {
+  endDt: Date | null;
+}): Promise<{ annexBytes: Uint8Array; serBytes: Uint8Array; resumptionBytes: Uint8Array | null }> {
   const { unit, data, startDt, endDt } = params;
   const tplBytes = await loadBundledTemplate('ser_template.xlsx');
   const zip = await JSZip.loadAsync(tplBytes);
 
   const sDateStr = formatMmDdYyyy(startDt);
   const sTimeStr = `${String(data.startHour).padStart(2, '0')}:${String(data.startMinute).padStart(2, '0')}`;
-  const eDateStr = formatMmDdYyyy(endDt);
-  const eTimeStr = `${String(data.endHour).padStart(2, '0')}:${String(data.endMinute).padStart(2, '0')}`;
+  const hasEnd = endDt !== null && data.endHour !== null && data.endMinute !== null;
+  const eDateStr = hasEnd ? formatMmDdYyyy(endDt) : '';
+  const eTimeStr = hasEnd
+    ? `${String(data.endHour).padStart(2, '0')}:${String(data.endMinute).padStart(2, '0')}`
+    : '';
   const startSerial = dateTimeToExcelSerial(startDt);
-  const endSerial = dateTimeToExcelSerial(endDt);
-  const durationHours = Math.max(0, (endDt.getTime() - startDt.getTime()) / 3_600_000);
+  const endSerial = hasEnd ? dateTimeToExcelSerial(endDt) : null;
+  const durationHours = hasEnd
+    ? Math.max(0, (endDt.getTime() - startDt.getTime()) / 3_600_000)
+    : 0;
 
   // 1. Update "Event" (xl/worksheets/sheet2.xml)
   let eventXml = await zip.file('xl/worksheets/sheet2.xml')?.async('string');
@@ -704,14 +709,19 @@ export async function buildSerWorkbooksFromTemplate(params: {
     kind: 'inlineStr',
     value: sTimeStr,
   });
-  eventXml = setWorksheetCell(eventXml, 'B19', {
-    kind: 'inlineStr',
-    value: eDateStr,
-  });
-  eventXml = setWorksheetCell(eventXml, 'B21', {
-    kind: 'inlineStr',
-    value: eTimeStr,
-  });
+  if (hasEnd) {
+    eventXml = setWorksheetCell(eventXml, 'B19', {
+      kind: 'inlineStr',
+      value: eDateStr,
+    });
+    eventXml = setWorksheetCell(eventXml, 'B21', {
+      kind: 'inlineStr',
+      value: eTimeStr,
+    });
+  } else {
+    eventXml = clearWorksheetCellToEmpty(eventXml, 'B19');
+    eventXml = clearWorksheetCellToEmpty(eventXml, 'B21');
+  }
   eventXml = setWorksheetCell(eventXml, 'B23', {
     kind: 'inlineStr',
     value: data.summary,
@@ -724,8 +734,14 @@ export async function buildSerWorkbooksFromTemplate(params: {
   eventXml = eventXml.replace(/<dataValidations\b[^>]*>[\s\S]*?<\/dataValidations>/g, '');
   zip.file('xl/worksheets/sheet2.xml', eventXml);
 
-  // 2. Update "Sheet1" (xl/worksheets/sheet3.xml) and "Sheet2" (xl/worksheets/sheet4.xml)
-  for (const sheetPath of ['xl/worksheets/sheet3.xml', 'xl/worksheets/sheet4.xml']) {
+  const includeResumption = hasEnd || Boolean(data.includeResumptionInInitial);
+
+  // 2. Update "Sheet1" (xl/worksheets/sheet3.xml) and optionally "Sheet2" (xl/worksheets/sheet4.xml)
+  const targetSheets = includeResumption
+    ? (['xl/worksheets/sheet3.xml', 'xl/worksheets/sheet4.xml'] as const)
+    : (['xl/worksheets/sheet3.xml'] as const);
+
+  for (const sheetPath of targetSheets) {
     let shXml = await zip.file(sheetPath)?.async('string');
     if (!shXml) throw new Error(`SER template missing worksheet "${sheetPath}".`);
 
@@ -733,15 +749,23 @@ export async function buildSerWorkbooksFromTemplate(params: {
     shXml = setWorksheetCell(shXml, 'D2', { kind: 'inlineStr', value: unit.tot });
     shXml = setWorksheetCell(shXml, 'E2', { kind: 'number', value: startSerial });
     shXml = setWorksheetCell(shXml, 'F2', { kind: 'inlineStr', value: data.summary });
-    shXml = setWorksheetCell(shXml, 'G2', { kind: 'number', value: endSerial });
+    if (endSerial !== null) {
+      shXml = setWorksheetCell(shXml, 'G2', { kind: 'number', value: endSerial });
+    } else {
+      shXml = clearWorksheetCellToEmpty(shXml, 'G2');
+    }
 
     if (sheetPath === 'xl/worksheets/sheet4.xml') {
-      shXml = updateFormulaCellCache(shXml, 'H2', Number(durationHours.toFixed(6)));
+      shXml = updateFormulaCellCache(
+        shXml,
+        'H2',
+        hasEnd ? Number(durationHours.toFixed(6)) : null
+      );
     }
     zip.file(sheetPath, shXml);
   }
 
-  // 3. Split cleanly into 3 single-sheet workbooks matching PS1 output
+  // 3. Split cleanly into single-sheet workbooks matching PS1 output
   const annexBytes = await isolateSingleSheetWorkbook({
     sourceZip: zip,
     keepSheetPath: 'xl/worksheets/sheet2.xml',
@@ -763,13 +787,15 @@ export async function buildSerWorkbooksFromTemplate(params: {
     keepExtraFiles: new Set(['xl/printerSettings/printerSettings3.bin']),
   });
 
-  const resumptionBytes = await isolateSingleSheetWorkbook({
-    sourceZip: zip,
-    keepSheetPath: 'xl/worksheets/sheet4.xml',
-    keepSheetName: 'Sheet2',
-    keepSheetId: '8',
-    keepExtraFiles: new Set(['xl/printerSettings/printerSettings4.bin']),
-  });
+  const resumptionBytes = includeResumption
+    ? await isolateSingleSheetWorkbook({
+        sourceZip: zip,
+        keepSheetPath: 'xl/worksheets/sheet4.xml',
+        keepSheetName: 'Sheet2',
+        keepSheetId: '8',
+        keepExtraFiles: new Set(['xl/printerSettings/printerSettings4.bin']),
+      })
+    : null;
 
   return { annexBytes, serBytes, resumptionBytes };
 }

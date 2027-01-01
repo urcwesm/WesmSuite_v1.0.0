@@ -16,6 +16,8 @@ import {
   FileCode2,
   Folder,
   FolderOpen,
+  Globe,
+  HelpCircle,
   Info,
   Layers,
   LayoutGrid,
@@ -52,6 +54,7 @@ import {
   ComplianceIntervalsTable,
   ComplianceIntervalsWindowPayload,
 } from './ComplianceIntervalsWindow';
+import { Option4HelpModal } from './Option4HelpModal';
 
 interface Option4NominationProps {
   layoutId?: string;
@@ -211,11 +214,27 @@ const COMPLIANCE_RANGE_STORAGE_KEY = 'urc_wesm_opt4_compliance_range_v1';
 const COMPLIANCE_AUTOREFRESH_STORAGE_KEY = 'urc_wesm_opt4_compliance_autorefresh_v1';
 const COMPLIANCE_FILTER_MODE_STORAGE_KEY = 'urc_wesm_opt4_compliance_filter_mode_v1';
 const PANEL_SIZES_STORAGE_KEY = 'urc_wesm_opt4_panel_sizes_v1';
-const MPI_KEEP_ALIVE_INTERVAL_MS = 60 * 1000;
+const MPI_BROWSER_STORAGE_KEY = 'urc_wesm_opt4_mpi_browser_v1';
+type MpiBrowserChoice = 'firefox' | 'chrome' | 'edge';
+const MPI_BROWSER_LABELS: Record<MpiBrowserChoice, string> = {
+  firefox: 'Firefox',
+  chrome: 'Chrome',
+  edge: 'Edge',
+};
+function loadSavedMpiBrowser(): MpiBrowserChoice {
+  try {
+    const raw = localStorage.getItem(MPI_BROWSER_STORAGE_KEY);
+    if (raw === 'chrome' || raw === 'edge' || raw === 'firefox') return raw;
+  } catch {
+    // ignore storage errors
+  }
+  return 'firefox';
+}
+const MPI_KEEP_ALIVE_INTERVAL_MS = 5 * 60 * 1000;
 const MPI_KEEP_ALIVE_MIN_EXT_VERSION: [number, number, number] = [1, 9, 14];
 const MPI_KEEP_ALIVE_AUTONOMOUS_EXT_VERSION: [number, number, number] = [1, 9, 21];
-const LATEST_FIREFOX_EXT_VERSION: [number, number, number] = [1, 9, 21];
-const LATEST_FIREFOX_EXT_VERSION_STR = '1.9.21';
+const LATEST_FIREFOX_EXT_VERSION: [number, number, number] = [1, 9, 33];
+const LATEST_FIREFOX_EXT_VERSION_STR = '1.9.33';
 // Always defaults to OFF on every fresh app startup (not persisted in localStorage)
 let sessionMpiKeepAliveEnabled = false;
 function isExtVersionAtLeast(ver: string, minParts: [number, number, number]): boolean {
@@ -699,6 +718,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
     mpiTabOpen: boolean;
     tabTitle: string;
     extensionVersion: string;
+    connectedBrowser?: MpiBrowserChoice | '';
     bridgePort: number;
     lastKeepAlive?: {
       at: string;
@@ -712,11 +732,36 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
     mpiTabOpen: false,
     tabTitle: '',
     extensionVersion: '',
+    connectedBrowser: '',
     bridgePort: 47821,
     lastKeepAlive: null,
   });
+  const [selectedBrowser, setSelectedBrowser] = useState<MpiBrowserChoice>(() => loadSavedMpiBrowser());
+  const selectedBrowserRef = useRef<MpiBrowserChoice>(selectedBrowser);
+  selectedBrowserRef.current = selectedBrowser;
+  const selectedBrowserLabel = MPI_BROWSER_LABELS[selectedBrowser];
+  const connectedBrowserLabel =
+    bridgeStatus.connectedBrowser && MPI_BROWSER_LABELS[bridgeStatus.connectedBrowser]
+      ? MPI_BROWSER_LABELS[bridgeStatus.connectedBrowser]
+      : selectedBrowserLabel;
+  useEffect(() => {
+    try {
+      localStorage.setItem(MPI_BROWSER_STORAGE_KEY, selectedBrowser);
+    } catch {
+      // ignore storage errors
+    }
+    void fetch('/api/mpi-bridge/selected-browser', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ browser: selectedBrowser }),
+    })
+      .then(() => refreshBridgeStatus(selectedBrowser))
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedBrowser]);
   const [bridgeChecked, setBridgeChecked] = useState(false);
   const [showFirefoxSetup, setShowFirefoxSetup] = useState<boolean>(false);
+  const [showHelpModal, setShowHelpModal] = useState<boolean>(false);
   const [showComplianceGraph, setShowComplianceGraph] = useState<boolean>(false);
   const [showComplianceIntervalsPopup, setShowComplianceIntervalsPopup] = useState<boolean>(false);
   const [compliancePopupPos, setCompliancePopupPos] = useState<{ x: number; y: number } | null>(null);
@@ -790,7 +835,11 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
     percent: number;
     label: string;
     state: 'idle' | 'running' | 'done' | 'fallback' | 'error';
-  }>({ percent: 0, label: 'Ready to connect Firefox', state: 'idle' });
+  }>(() => ({
+    percent: 0,
+    label: `Ready to connect ${MPI_BROWSER_LABELS[loadSavedMpiBrowser()]}`,
+    state: 'idle',
+  }));
   const [extSetupNotice, setExtSetupNotice] = useState<{
     message: string;
     variant: 'success' | 'info' | 'error';
@@ -1094,9 +1143,11 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
       LATEST_FIREFOX_EXT_VERSION
     );
 
-    // Only skip reinstalling when already connected on the latest version (v1.9.21+)
-    if (bridgeStatus.connected && isUpToDate) {
-      setExtSetupProgress({ percent: 30, label: 'Checking Firefox connection...', state: 'running' });
+    // Only skip reinstalling when already connected on the latest version (v1.9.33+) for the selected browser
+    const matchesSelected =
+      !bridgeStatus.connectedBrowser || bridgeStatus.connectedBrowser === selectedBrowser;
+    if (bridgeStatus.connected && isUpToDate && matchesSelected) {
+      setExtSetupProgress({ percent: 30, label: `Checking ${selectedBrowserLabel} connection...`, state: 'running' });
       try {
         await new Promise((r) => setTimeout(r, 260));
         setExtSetupProgress({ percent: 70, label: 'Verifying MPI tab...', state: 'running' });
@@ -1111,6 +1162,103 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
         setExtSetupBusy(false);
       }
       return;
+    }
+
+    if (selectedBrowser === 'chrome' || selectedBrowser === 'edge') {
+      const extUrl = selectedBrowser === 'edge' ? 'edge://extensions' : 'chrome://extensions';
+      setExtSetupProgress({ percent: 25, label: `Preparing ${selectedBrowserLabel} extension...`, state: 'running' });
+      try {
+        if (isDesktop && window.desktopAPI?.quickSetupChromiumExtension) {
+          const res = await window.desktopAPI.quickSetupChromiumExtension({
+            browser: selectedBrowser,
+          });
+          if (!res.ok) {
+            setExtSetupProgress({ percent: 0, label: 'Setup could not finish', state: 'error' });
+            setExtSetupNotice({
+              variant: 'error',
+              message: res.error || `Could not complete ${selectedBrowserLabel} setup. Please try again.`,
+            });
+            return;
+          }
+          if (res.autoLoadStatus === 'AUTO_LOADED') {
+            setExtSetupProgress({ percent: 94, label: 'Finalizing connection...', state: 'running' });
+            void refreshBridgeStatus(selectedBrowser);
+            window.setTimeout(() => void refreshBridgeStatus(selectedBrowser), 900);
+            window.setTimeout(() => void refreshBridgeStatus(selectedBrowser), 2000);
+            window.setTimeout(() => {
+              void refreshBridgeStatus(selectedBrowser);
+              setExtSetupProgress((prev) =>
+                prev.state === 'done'
+                  ? prev
+                  : { percent: 100, label: 'Setup complete — connecting...', state: 'done' }
+              );
+            }, 3200);
+            return;
+          }
+          const statusCode = res.autoLoadStatus || 'UNKNOWN';
+          setExtSetupProgress({
+            percent: 75,
+            label:
+              statusCode === 'DIALOG_OPENED'
+                ? `Folder dialog open in ${selectedBrowserLabel} — press Ctrl+V & Select Folder`
+                : `Auto-load blocked (${statusCode}) — finish once in ${selectedBrowserLabel}`,
+            state: 'fallback',
+          });
+          setExtSetupNotice({
+            variant: 'info',
+            message: res.browserLaunched
+              ? `Could not finish automatically (${statusCode}) — path copied to clipboard (${res.folderPath}). On ${extUrl}, turn on Developer Mode, click "Load unpacked", and paste the path.`
+              : `Could not find ${selectedBrowserLabel} automatically (${statusCode}). Path copied to clipboard (${res.folderPath}). Open ${extUrl}, enable Developer Mode, click "Load unpacked", and paste the path.`,
+          });
+          return;
+        }
+        if (isDesktop && window.desktopAPI?.prepareChromiumExtension) {
+          const res = await window.desktopAPI.prepareChromiumExtension({
+            browser: selectedBrowser,
+            reveal: true,
+            openBrowser: true,
+          });
+          if (!res.ok) {
+            setExtSetupProgress({ percent: 0, label: 'Setup could not finish', state: 'error' });
+            setExtSetupNotice({
+              variant: 'error',
+              message: res.error || `Could not prepare ${selectedBrowserLabel} extension files.`,
+            });
+            return;
+          }
+          setExtSetupProgress({ percent: 100, label: 'Extension folder ready!', state: 'done' });
+          setExtSetupNotice({
+            variant: 'info',
+            message: res.browserLaunched
+              ? `Opened ${extUrl} and the extension folder (path copied). Turn on Developer Mode, click "Load unpacked", and select: ${res.folderPath}`
+              : `Folder opened (path copied): ${res.folderPath}. Open ${extUrl} in ${selectedBrowserLabel}, turn on Developer Mode, click "Load unpacked", and pick that folder.`,
+          });
+          return;
+        }
+        setExtSetupProgress({ percent: 55, label: `Downloading ${selectedBrowserLabel} bridge...`, state: 'running' });
+        const a = document.createElement('a');
+        a.href = '/api/download-chromium-extension';
+        a.download = 'URC-WESM-Chrome-Edge-MPI-Bridge.zip';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        await new Promise((r) => setTimeout(r, 450));
+        setExtSetupProgress({ percent: 100, label: 'Download complete!', state: 'done' });
+        setExtSetupNotice({
+          variant: 'info',
+          message: `Unzip the folder, open ${extUrl} in ${selectedBrowserLabel}, enable Developer Mode, and click "Load unpacked" once (stays loaded across restarts).`,
+        });
+        return;
+      } catch (err) {
+        setExtSetupProgress({ percent: 0, label: 'Setup could not finish', state: 'error' });
+        setExtSetupNotice({
+          variant: 'error',
+          message: err instanceof Error ? err.message : `Failed to set up ${selectedBrowserLabel} extension.`,
+        });
+        return;
+      } finally {
+        setExtSetupBusy(false);
+      }
     }
 
     setExtSetupProgress({ percent: 15, label: 'Preparing connection...', state: 'running' });
@@ -1186,17 +1334,28 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
     }
   };
 
-  const refreshBridgeStatus = async () => {
+  const refreshBridgeStatus = async (browserOverride?: MpiBrowserChoice) => {
     try {
-      const res = await fetch('/api/mpi-bridge/status', { cache: 'no-store' });
+      const targetBrowser = browserOverride || selectedBrowserRef.current;
+      const res = await fetch(
+        `/api/mpi-bridge/status?browser=${encodeURIComponent(targetBrowser)}`,
+        { cache: 'no-store' }
+      );
       if (!res.ok) return;
       const data = await res.json();
+      if (selectedBrowserRef.current !== targetBrowser) return;
       if (data && data.ok) {
         setBridgeStatus({
           connected: Boolean(data.connected),
           mpiTabOpen: Boolean(data.mpiTabOpen),
           tabTitle: typeof data.tabTitle === 'string' ? data.tabTitle : '',
           extensionVersion: typeof data.extensionVersion === 'string' ? data.extensionVersion : '',
+          connectedBrowser:
+            data.connectedBrowser === 'chrome' ||
+            data.connectedBrowser === 'edge' ||
+            data.connectedBrowser === 'firefox'
+              ? data.connectedBrowser
+              : '',
           bridgePort: Number(data.bridgePort) || 47821,
           lastKeepAlive: data.lastKeepAlive || null,
         });
@@ -1320,7 +1479,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
   }, [mpiKeepAliveEnabled]);
 
   // Fallback silent Keep-Alive trigger for older extensions (v1.9.14–v1.9.20).
-  // Bridge v1.9.21+ runs Keep-Alive autonomously inside Firefox every 60s even when Option 4 is minimized or closed.
+  // Bridge v1.9.21+ runs Keep-Alive autonomously inside Firefox every 5 min even when Option 4 is minimized or closed.
   useEffect(() => {
     if (!mpiKeepAliveEnabled) return;
     const extVer = bridgeStatus.extensionVersion || '';
@@ -2108,7 +2267,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
   const documentPasteHandlerRef = useRef<((e: ClipboardEvent) => void) | null>(null);
   documentPasteHandlerRef.current = (e: ClipboardEvent) => {
     if (e.defaultPrevented || inlineEditing) return;
-    if (showFirefoxSetup || showComplianceGraph || noticeDialog) return;
+    if (showFirefoxSetup || showComplianceGraph || showHelpModal || noticeDialog) return;
     const active = document.activeElement as HTMLElement | null;
     if (active) {
       const tag = active.tagName;
@@ -2135,7 +2294,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
 
   const documentKeydownPasteRef = useRef<((e: KeyboardEvent) => void) | null>(null);
   documentKeydownPasteRef.current = (e: KeyboardEvent) => {
-    if (showFirefoxSetup || showComplianceGraph || noticeDialog) return;
+    if (showFirefoxSetup || showComplianceGraph || showHelpModal || noticeDialog) return;
     const isPasteCombo =
       ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') ||
       (e.shiftKey && e.key === 'Insert');
@@ -2365,7 +2524,10 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
       // 1. Check live Firefox Bridge & MPI tab status
       let latestBridge = bridgeStatus;
       try {
-        const statusRes = await fetch('/api/mpi-bridge/status', { cache: 'no-store' });
+        const statusRes = await fetch(
+          `/api/mpi-bridge/status?browser=${encodeURIComponent(selectedBrowserRef.current)}`,
+          { cache: 'no-store' }
+        );
         if (statusRes.ok) {
           const statusData = await statusRes.json();
           if (statusData?.ok) {
@@ -2375,7 +2537,14 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
               tabTitle: typeof statusData.tabTitle === 'string' ? statusData.tabTitle : '',
               extensionVersion:
                 typeof statusData.extensionVersion === 'string' ? statusData.extensionVersion : '',
+              connectedBrowser:
+                statusData.connectedBrowser === 'chrome' ||
+                statusData.connectedBrowser === 'edge' ||
+                statusData.connectedBrowser === 'firefox'
+                  ? statusData.connectedBrowser
+                  : '',
               bridgePort: Number(statusData.bridgePort) || 47821,
+              lastKeepAlive: statusData.lastKeepAlive || null,
             };
             setBridgeStatus(latestBridge);
           }
@@ -2387,19 +2556,19 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
       if (!latestBridge.connected) {
         setShowFirefoxSetup(true);
         throw new Error(
-          `Firefox MPI Bridge is not connected. Open "Firefox Setup" to install v${LATEST_FIREFOX_EXT_VERSION_STR} first.`
+          `${selectedBrowserLabel} MPI Bridge is not connected. Open "${selectedBrowserLabel} Setup" to install v${LATEST_FIREFOX_EXT_VERSION_STR} first.`
         );
       }
 
       if (!isExtVersionAtLeast(latestBridge.extensionVersion || '', LATEST_FIREFOX_EXT_VERSION)) {
         setShowFirefoxSetup(true);
         throw new Error(
-          `Firefox Bridge v${LATEST_FIREFOX_EXT_VERSION_STR} is required to prepare MPI Bid/Offer → Date → Nominations automatically. Click "Update Extension to v${LATEST_FIREFOX_EXT_VERSION_STR}" in Firefox Setup.`
+          `${selectedBrowserLabel} Bridge v${LATEST_FIREFOX_EXT_VERSION_STR} is required to prepare MPI Bid/Offer → Date → Nominations automatically. Click "Update ${selectedBrowserLabel} Extension to v${LATEST_FIREFOX_EXT_VERSION_STR}" in ${selectedBrowserLabel} Setup.`
         );
       }
 
       if (!latestBridge.mpiTabOpen) {
-        throw new Error('No open "- MPI -" tab found in Firefox. Please log in to MPI in Firefox first.');
+        throw new Error(`No open "- MPI -" tab found in ${selectedBrowserLabel}. Please log in to MPI in ${selectedBrowserLabel} first.`);
       }
 
       // 2. Ask Firefox Bridge to focus MPI window, click Bid/Offer tab, select currentDate, and click Nominations tab below dates
@@ -2413,7 +2582,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
       });
       const enqData = await enqRes.json();
       if (!enqRes.ok || !enqData?.ok || !enqData.jobId) {
-        throw new Error(enqData?.message || 'Could not queue MPI navigation in Firefox.');
+        throw new Error(enqData?.message || `Could not queue MPI navigation in ${selectedBrowserLabel}.`);
       }
 
       let prepResult: {
@@ -2421,11 +2590,15 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
         loginRequired?: boolean;
         message?: string;
         appliedDate?: string;
+        actualDate?: string;
+        dateMatched?: boolean;
         nominationFound?: boolean;
+        nominationSelected?: boolean;
+        errorCode?: string;
         windowBounds?: { left: number; top: number; width: number; height: number };
       } | null = null;
 
-      const deadline = Date.now() + 22000;
+      const deadline = Date.now() + 38000;
       while (Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 300));
         try {
@@ -2446,17 +2619,31 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
 
       if (!prepResult) {
         throw new Error(
-          `Timed out waiting for Firefox to open Bid/Offer → Nominations (make sure v${LATEST_FIREFOX_EXT_VERSION_STR} is reloaded).`
+          `Timed out waiting for ${selectedBrowserLabel} to open Bid/Offer → Nominations (make sure v${LATEST_FIREFOX_EXT_VERSION_STR} is reloaded).`
         );
       }
       if (!prepResult.ok) {
-        throw new Error(prepResult.message || 'Could not prepare MPI Bid/Offer view in Firefox.');
+        throw new Error(prepResult.message || `Could not prepare MPI Bid/Offer view in ${selectedBrowserLabel}.`);
       }
       if (prepResult.loginRequired) {
-        throw new Error('MPI login session is required in Firefox. Please log in to MPI first, then click Screenshot again.');
+        throw new Error(`MPI login session is required in ${selectedBrowserLabel}. Please log in to MPI first, then click Screenshot again.`);
+      }
+      if (prepResult.dateMatched !== true) {
+        throw new Error(
+          prepResult.message ||
+            `Screenshot cancelled: MPI date did not match ${currentDate}${
+              prepResult.actualDate ? ` (currently showing "${prepResult.actualDate}")` : ''
+            }. Please verify the date in ${selectedBrowserLabel} and try again.`
+        );
+      }
+      if (!prepResult.nominationFound) {
+        throw new Error(
+          prepResult.message ||
+            `Screenshot cancelled: Could not open the Nominations tab on MPI Bid/Offer for ${currentDate}. Please open it in ${selectedBrowserLabel} and try again.`
+        );
       }
 
-      // Give Firefox a moment to finish repainting the Nominations view before grabbing pixels
+      // Give browser a moment to finish repainting the Nominations view before grabbing pixels
       await new Promise((r) => setTimeout(r, 350));
 
       const bounds = prepResult.windowBounds;
@@ -2473,9 +2660,10 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
         const cap = await desktopApi.captureScreen({
           ...(capturePoint ? { point: capturePoint } : {}),
           ensureMpiAndClockVisible: true,
+          preferredBrowser: selectedBrowser,
         });
         if (!cap?.ok || !cap.base64) {
-          throw new Error(cap?.error || 'Could not capture Firefox screen.');
+          throw new Error(cap?.error || `Could not capture ${selectedBrowserLabel} screen.`);
         }
         let baseDir = (outputDirectory || '').trim();
         if ((!baseDir || baseDir === 'Desktop\\GENERATED FILES') && desktopApi.getDefaultOutputFolder) {
@@ -2507,7 +2695,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
           title: 'Screenshot Complete',
           message: `Screenshot saved successfully.${
             finalFileName !== fileName ? ' (Renamed because file already existed)' : ''
-          }\n\nMode: ${isDaily ? 'Daily Nomination' : 'Day Ahead Nomination'}\nForecast Date: ${currentDate}\nFile: ${finalFileName}\nFolder: ${saveRes.savedDir || `SCREENSHOT\\${subfolder}\\${dateFolder}`}`,
+          }\n\nMode: ${isDaily ? 'Daily Nomination' : 'Day Ahead Nomination'}\nForecast Date: ${currentDate}\nMPI Row Matched: ${prepResult.appliedDate || prepResult.actualDate || 'unknown'}\nFile: ${finalFileName}\nFolder: ${saveRes.savedDir || `SCREENSHOT\\${subfolder}\\${dateFolder}`}`,
           variant: 'success',
           folderPath: saveRes.savedDir || undefined,
         });
@@ -2578,7 +2766,10 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (!/permission denied|abort|cancel/i.test(msg)) {
+      const isUserDisplayCancel =
+        (err instanceof DOMException && (err.name === 'AbortError' || err.name === 'NotAllowedError')) ||
+        /\bpermission denied\b|\bnotallowederror\b|\babort(?:ed)?\b|\buser\s+cancel/i.test(msg);
+      if (!isUserDisplayCancel) {
         onLog(`Screenshot failed: ${msg}`, 'error');
         setNoticeDialog({
           title: 'Screenshot Failed',
@@ -2608,7 +2799,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
       setNoticeDialog({
         title: 'Windows Desktop App Required',
         message:
-          '1-Click Firefox calibration looks for your open Working - MPI - window and only runs inside the Windows Desktop (.exe) app.',
+          `1-Click ${selectedBrowserLabel} calibration looks for your open Working - MPI - window and only runs inside the Windows Desktop (.exe) app.`,
         variant: 'info',
       });
       return;
@@ -2616,7 +2807,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
 
     setBusyState({
       title: 'Silent 1-Click Calibration',
-      stage: 'Check the Windows prompt, then click once on the Upload Bid icon in Firefox.',
+      stage: `Check the Windows prompt, then click once on the Upload Bid icon in ${selectedBrowserLabel}.`,
     });
 
     let res: Awaited<ReturnType<NonNullable<NonNullable<Window['desktopAPI']>['opt4Calibrate']>>>;
@@ -2635,7 +2826,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
     if (!res?.ok || !res.calibration) {
       setNoticeDialog({
         title: res?.title || 'Calibration Failed',
-        message: res?.message || 'Unable to save Firefox button calibration.',
+        message: res?.message || `Unable to save ${selectedBrowserLabel} button calibration.`,
         variant: res?.code === 'FIREFOX_NOT_OPEN' ? 'error' : 'warn',
       });
       if (res?.message) onLog(res.message, 'warn');
@@ -2684,7 +2875,10 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
       let latestConnected = bridgeStatus.connected;
       let latestExtVer = bridgeStatus.extensionVersion;
       try {
-        const statusRes = await fetch('/api/mpi-bridge/status', { cache: 'no-store' });
+        const statusRes = await fetch(
+          `/api/mpi-bridge/status?browser=${encodeURIComponent(selectedBrowserRef.current)}`,
+          { cache: 'no-store' }
+        );
         if (statusRes.ok) {
           const statusData = await statusRes.json();
           if (statusData?.ok) {
@@ -2696,7 +2890,14 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
               mpiTabOpen: Boolean(statusData.mpiTabOpen),
               tabTitle: typeof statusData.tabTitle === 'string' ? statusData.tabTitle : '',
               extensionVersion: latestExtVer,
+              connectedBrowser:
+                statusData.connectedBrowser === 'chrome' ||
+                statusData.connectedBrowser === 'edge' ||
+                statusData.connectedBrowser === 'firefox'
+                  ? statusData.connectedBrowser
+                  : '',
               bridgePort: Number(statusData.bridgePort) || 47821,
+              lastKeepAlive: statusData.lastKeepAlive || null,
             });
           }
         }
@@ -2706,7 +2907,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
 
       if (!latestConnected) {
         setComplianceError(
-          `Firefox MPI Bridge extension is not connected. Open "Firefox Setup" to load or reload v${LATEST_FIREFOX_EXT_VERSION_STR} in Firefox.`
+          `${selectedBrowserLabel} MPI Bridge extension is not connected. Open "${selectedBrowserLabel} Setup" to load or reload v${LATEST_FIREFOX_EXT_VERSION_STR} in ${selectedBrowserLabel}.`
         );
         return;
       }
@@ -2743,7 +2944,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
           if (pollData?.pending === false && pollData.result) {
             const result = pollData.result as ComplianceScrapePayload;
             if (!result.ok) {
-              setComplianceError(result.message || 'No open MPI URL tabs found in Firefox.');
+              setComplianceError(result.message || `No open MPI URL tabs found in ${selectedBrowserLabel}.`);
               return;
             }
             setComplianceData(result);
@@ -2753,7 +2954,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
             }
             if (result.loginRequired) {
               setComplianceError(
-                'MPI login session is not ready yet. Finish logging in to the MPI tab in Firefox, wait for it to finish loading, then click Refresh.'
+                `MPI login session is not ready yet. Finish logging in to the MPI tab in ${selectedBrowserLabel}, wait for it to finish loading, then click Refresh.`
               );
               return;
             }
@@ -2761,7 +2962,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
               const dbg = result.switchDebug;
               const outdatedNote =
                 latestExtVer && latestExtVer !== LATEST_FIREFOX_EXT_VERSION_STR
-                  ? ` (Firefox is still running v${latestExtVer} — update via Firefox Setup and refresh your MPI tab)`
+                  ? ` (${selectedBrowserLabel} is still running v${latestExtVer} — update via ${selectedBrowserLabel} Setup and refresh your MPI tab)`
                   : '';
               const diagNote = dbg
                 ? ` [${dbg.foundComplianceTab ? `found ${dbg.compTabTag || 'tab'}${dbg.compTabId ? `#${dbg.compTabId}` : ''}, last=${dbg.lastAction}` : 'Compliance tab element not found'}]`
@@ -2789,7 +2990,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
       }
 
       setComplianceError(
-        `Timed out waiting for Firefox extension (make sure you reloaded v${LATEST_FIREFOX_EXT_VERSION_STR} in Firefox).`
+        `Timed out waiting for ${selectedBrowserLabel} extension (make sure you reloaded v${LATEST_FIREFOX_EXT_VERSION_STR} in ${selectedBrowserLabel}).`
       );
     } catch (err) {
       setComplianceError(err instanceof Error ? err.message : 'Failed to read Compliance tab.');
@@ -2829,7 +3030,10 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
       // 1. Check live Firefox Companion Extension status
       let latestBridge = bridgeStatus;
       try {
-        const statusRes = await fetch('/api/mpi-bridge/status', { cache: 'no-store' });
+        const statusRes = await fetch(
+          `/api/mpi-bridge/status?browser=${encodeURIComponent(selectedBrowserRef.current)}`,
+          { cache: 'no-store' }
+        );
         if (statusRes.ok) {
           const statusData = await statusRes.json();
           if (statusData?.ok) {
@@ -2839,7 +3043,14 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
               tabTitle: typeof statusData.tabTitle === 'string' ? statusData.tabTitle : '',
               extensionVersion:
                 typeof statusData.extensionVersion === 'string' ? statusData.extensionVersion : '',
+              connectedBrowser:
+                statusData.connectedBrowser === 'chrome' ||
+                statusData.connectedBrowser === 'edge' ||
+                statusData.connectedBrowser === 'firefox'
+                  ? statusData.connectedBrowser
+                  : '',
               bridgePort: Number(statusData.bridgePort) || 47821,
+              lastKeepAlive: statusData.lastKeepAlive || null,
             };
             setBridgeStatus(latestBridge);
           }
@@ -2850,7 +3061,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
 
       if (!latestBridge.connected) {
         setShowFirefoxSetup(true);
-        onLog('Firefox MPI Bridge extension is not connected yet — opened Firefox Setup.', 'warn');
+        onLog(`${selectedBrowserLabel} MPI Bridge extension is not connected yet — opened ${selectedBrowserLabel} Setup.`, 'warn');
         return;
       }
 
@@ -2858,10 +3069,10 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
         setNoticeDialog({
           title: 'MPI Window Not Found',
           message:
-            'No open Firefox window with - MPI - in the title was found. Please open it in Firefox first.',
+            `No open ${selectedBrowserLabel} window with - MPI - in the title was found. Please open it in ${selectedBrowserLabel} first.`,
           variant: 'error',
         });
-        onLog('No open - MPI - window found in Firefox.', 'warn');
+        onLog(`No open - MPI - window found in ${selectedBrowserLabel}.`, 'warn');
         return;
       }
 
@@ -2869,7 +3080,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
         setNoticeDialog({
           title: 'Windows Desktop App Required',
           message:
-            'Firefox Bridge is connected and ready, but exporting the real NMMS XML runs your embedded Excel macro (Option4TemplateRaw) inside the Windows Desktop (.exe) app.',
+            `${selectedBrowserLabel} Bridge is connected and ready, but exporting the real NMMS XML runs your embedded Excel macro (Option4TemplateRaw) inside the Windows Desktop (.exe) app.`,
           variant: 'info',
         });
         return;
@@ -2888,8 +3099,8 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
       }
 
       setBusyState({
-        title: 'Attaching XML in Firefox',
-        stage: `Sending ${exported.fileName} to Bid/Offer in Firefox (safe to move or click your mouse)...`,
+        title: `Attaching XML in ${selectedBrowserLabel}`,
+        stage: `Sending ${exported.fileName} to Bid/Offer in ${selectedBrowserLabel} (safe to move or click your mouse)...`,
       });
 
       const enqRes = await fetch('/api/mpi-bridge/enqueue', {
@@ -2906,7 +3117,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
         setBusyState(null);
         setNoticeDialog({
           title: enqData?.title || 'Could Not Send XML',
-          message: enqData?.message || 'Failed to queue XML for Firefox attachment.',
+          message: enqData?.message || `Failed to queue XML for ${selectedBrowserLabel} attachment.`,
           variant: 'error',
         });
         if (enqData?.message) onLog(enqData.message, 'error');
@@ -2935,9 +3146,9 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
       setBusyState(null);
       if (!finalResult) {
         setNoticeDialog({
-          title: 'Firefox Extension Timed Out',
+          title: `${selectedBrowserLabel} Extension Timed Out`,
           message:
-            'Did not receive a reply from Firefox. Make sure the - MPI - tab is open and refreshed after loading the extension.',
+            `Did not receive a reply from ${selectedBrowserLabel}. Make sure the - MPI - tab is open and refreshed after loading the extension.`,
           variant: 'warn',
         });
         return;
@@ -2958,7 +3169,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
 
       const successMsg =
         finalResult.message ||
-        `Attached ${exported.fileName} in Firefox! Stopped safely before Submit.`;
+        `Attached ${exported.fileName} in ${selectedBrowserLabel}! Stopped safely before Submit.`;
       setPasteFeedback(successMsg);
       setTimeout(() => setPasteFeedback(''), 5000);
       setNoticeDialog({
@@ -2975,7 +3186,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
         message: msg,
         variant: 'error',
       });
-      onLog(`Firefox bridge error: ${msg}`, 'error');
+      onLog(`${selectedBrowserLabel} bridge error: ${msg}`, 'error');
     } finally {
       uploadingRef.current = false;
     }
@@ -4286,7 +4497,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
         optStyle.isGlass ? 'rounded-3xl border p-3.5 shadow-xl backdrop-blur-md' : optStyle.isCompact ? 'p-2.5' : 'p-3'
       }`}
     >
-      {/* Warning banner when Firefox Bridge extension is not loaded */}
+      {/* Warning banner when Browser Bridge extension is not loaded */}
       {bridgeChecked && !bridgeStatus.connected && (
         <div
           role="alert"
@@ -4294,10 +4505,11 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
         >
           <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
           <span className="font-semibold leading-snug text-amber-800 dark:text-amber-200">
-            Firefox extension is not loaded. Open{' '}
-            <span className="font-extrabold text-amber-900 dark:text-amber-300">Menu → Firefox Setup</span>{' '}
-            and run <span className="font-extrabold text-amber-900 dark:text-amber-300">1-Click Firefox Setup</span>{' '}
-            to automatically load the extension into Firefox before using Compliance Graph or Upload File.
+            {selectedBrowserLabel} extension is not loaded. Open{' '}
+            <span className="font-extrabold text-amber-900 dark:text-amber-300">
+              Menu → {selectedBrowserLabel} Setup
+            </span>{' '}
+            to load the bridge extension into {selectedBrowserLabel} before using Compliance Graph, Keep-Alive, Screenshot, or Upload File.
           </span>
         </div>
       )}
@@ -4318,7 +4530,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                 borderColor,
                 color: showToolsMenu ? '#ffffff' : 'var(--theme-text)',
               }}
-              title="Menu: Panel View, Compliance Graph, Firefox Setup & Reset Default"
+              title={`Menu: Panel View, Compliance Graph, ${selectedBrowserLabel} Setup & Reset Default`}
             >
               <Menu className="h-3.5 w-3.5 shrink-0" />
               <span>Menu</span>
@@ -4549,7 +4761,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                         className="text-[10px] truncate"
                         style={{ color: mpiKeepAliveEnabled ? '#34D399' : 'var(--theme-sub)' }}
                       >
-                        {mpiKeepAliveEnabled ? 'ON · Active every 60s' : 'OFF'}
+                        {mpiKeepAliveEnabled ? 'ON · Active every 5 min' : 'OFF'}
                       </div>
                     </div>
                   </div>
@@ -4563,8 +4775,8 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                     }`}
                     title={
                       mpiKeepAliveEnabled
-                        ? 'Turn OFF silent MPI Keep-Alive'
-                        : 'Turn ON silent MPI Keep-Alive (runs in Firefox every 60s)'
+                        ? 'Turn OFF MPI Keep-Alive'
+                        : 'Turn ON MPI Keep-Alive (clicks Refresh Current Display every 5 min)'
                     }
                   >
                     <span
@@ -4606,7 +4818,55 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                   )}
                 </button>
 
-                {/* Firefox Setup (available on both tabs) */}
+                {/* Browser Selector (Firefox / Chrome / Edge) */}
+                <div
+                  className="space-y-1.5 rounded-xl border p-2.5"
+                  style={{ backgroundColor: 'var(--theme-panel)', borderColor: 'var(--theme-border)' }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold leading-snug">
+                      <Globe className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--theme-glow)' }} />
+                      MPI Browser
+                    </span>
+                    <span className="text-[10px] font-semibold" style={{ color: 'var(--theme-sub)' }}>
+                      {selectedBrowser === 'firefox' ? 'Temp Add-on' : 'Stays Loaded'}
+                    </span>
+                  </div>
+                  <div
+                    className="grid grid-cols-3 gap-1 rounded-lg border p-1"
+                    style={{ backgroundColor: 'var(--theme-input)', borderColor: 'var(--theme-border)' }}
+                    role="radiogroup"
+                    aria-label="MPI browser"
+                  >
+                    {(['firefox', 'chrome', 'edge'] as const).map((b) => {
+                      const active = selectedBrowser === b;
+                      return (
+                        <button
+                          key={b}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => {
+                            setSelectedBrowser(b);
+                            setExtSetupNotice(null);
+                          }}
+                          className={`rounded-md py-1 text-[11px] font-bold transition-colors cursor-pointer ${
+                            active ? 'text-white shadow-xs' : 'hover:bg-white/10'
+                          }`}
+                          style={
+                            active
+                              ? { backgroundColor: 'var(--theme-acc1)' }
+                              : { color: 'var(--theme-sub)' }
+                          }
+                        >
+                          {MPI_BROWSER_LABELS[b]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Browser Bridge Setup (available on both tabs) */}
                 <button
                   type="button"
                   onClick={() => {
@@ -4631,13 +4891,15 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                       style={{ color: bridgeStatus.connected ? '#34D399' : 'var(--theme-sub)' }}
                     />
                     <div className="min-w-0">
-                      <div className="text-xs font-bold leading-snug">Firefox Setup</div>
+                      <div className="text-xs font-bold leading-snug">{selectedBrowserLabel} Setup</div>
                       <div className="text-[10px] truncate" style={{ color: 'var(--theme-sub)' }}>
                         {bridgeStatus.connected && bridgeStatus.mpiTabOpen
-                          ? 'Firefox Connected & Ready'
+                          ? `${connectedBrowserLabel} Connected & Ready`
                           : bridgeStatus.connected
-                            ? 'Extension loaded (open MPI tab)'
-                            : '1-Click Bridge Setup'}
+                            ? `${connectedBrowserLabel} loaded (open MPI tab)`
+                            : selectedBrowser === 'firefox'
+                              ? '1-Click Bridge Setup'
+                              : 'Load Unpacked Extension (Once)'}
                       </div>
                     </div>
                   </div>
@@ -4679,6 +4941,24 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
               document.body
             )}
           </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowToolsMenu(false);
+              setShowHelpModal(true);
+            }}
+            className={`${optStyle.btnClass} btn-3d mb-1.5 inline-flex items-center gap-1.5 border px-3 py-1.5 text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer`}
+            style={{
+              backgroundColor: showHelpModal ? 'var(--theme-acc1)' : 'var(--theme-input)',
+              borderColor,
+              color: showHelpModal ? '#ffffff' : 'var(--theme-text)',
+            }}
+            title="Help: Instructions, screenshots & error fixes"
+          >
+            <HelpCircle className="h-3.5 w-3.5 shrink-0" />
+            <span>Help</span>
+          </button>
 
           <div className="flex flex-wrap items-end gap-1" role="tablist" aria-label="Nomination mode tabs">
             <button
@@ -4867,10 +5147,10 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                 }`}
               />
               {bridgeStatus.connected && bridgeStatus.mpiTabOpen
-                ? `Firefox: Connected${bridgeStatus.extensionVersion ? ` (v${bridgeStatus.extensionVersion})` : ''} · MPI Tab Open & Ready`
+                ? `${connectedBrowserLabel}: Connected${bridgeStatus.extensionVersion ? ` (v${bridgeStatus.extensionVersion})` : ''} · MPI Tab Open & Ready`
                 : bridgeStatus.connected
-                  ? 'Firefox: Connected · Open "- MPI -" tab in Firefox'
-                  : 'Firefox: Not connected — Click "Firefox Setup" to connect'}
+                  ? `${connectedBrowserLabel}: Connected · Open "- MPI -" tab in ${connectedBrowserLabel}`
+                  : `${selectedBrowserLabel}: Not connected — Open Menu → ${selectedBrowserLabel} Setup`}
             </span>
             <span className="inline-flex flex-wrap items-center gap-3">
               {(() => {
@@ -4894,9 +5174,9 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                     style={!mpiKeepAliveEnabled && !extOutdated && !needsLogin ? { color: 'var(--theme-sub)' } : undefined}
                     title={
                       extOutdated
-                        ? `Run Menu → Firefox Setup to update to v${LATEST_FIREFOX_EXT_VERSION_STR} (paused to prevent certificate popup)`
+                        ? `Run Menu → ${selectedBrowserLabel} Setup to update to v${LATEST_FIREFOX_EXT_VERSION_STR} (paused to prevent certificate popup)`
                         : needsLogin
-                          ? 'MPI session requires login in Firefox — please sign in again'
+                          ? `MPI session requires login in ${selectedBrowserLabel} — please sign in again`
                           : 'Change MPI Keep-Alive inside Menu'
                     }
                   >
@@ -5020,7 +5300,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                   <PlugZap className="h-5 w-5 shrink-0" style={{ color: 'var(--theme-acc3)' }} />
                 )}
                 <h3 className="font-display text-sm font-extrabold truncate">
-                  Firefox MPI Bridge Setup
+                  {selectedBrowserLabel} MPI Bridge Setup
                 </h3>
                 <span
                   className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${
@@ -5171,6 +5451,49 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                 </div>
               )}
 
+              <div
+                className="flex items-center justify-between gap-2 rounded-2xl border p-2.5"
+                style={{ backgroundColor: 'var(--theme-panel)', borderColor: 'var(--theme-border)' }}
+              >
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-bold">
+                  <Globe className="h-3.5 w-3.5" style={{ color: 'var(--theme-glow)' }} />
+                  Browser
+                </span>
+                <div
+                  className="grid grid-cols-3 gap-1 rounded-lg border p-0.5"
+                  style={{ backgroundColor: 'var(--theme-input)', borderColor: 'var(--theme-border)' }}
+                >
+                  {(['firefox', 'chrome', 'edge'] as const).map((b) => {
+                    const active = selectedBrowser === b;
+                    return (
+                      <button
+                        key={b}
+                        type="button"
+                        onClick={() => {
+                          setSelectedBrowser(b);
+                          setExtSetupNotice(null);
+                          setExtSetupProgress((prev) =>
+                            prev.state === 'running'
+                              ? prev
+                              : { percent: 0, label: `Ready to connect ${MPI_BROWSER_LABELS[b]}`, state: 'idle' }
+                          );
+                        }}
+                        className={`rounded-md px-3 py-1 text-[11px] font-bold transition-colors cursor-pointer ${
+                          active ? 'text-white' : 'hover:bg-white/10'
+                        }`}
+                        style={
+                          active
+                            ? { backgroundColor: 'var(--theme-acc1)' }
+                            : { color: 'var(--theme-sub)' }
+                        }
+                      >
+                        {MPI_BROWSER_LABELS[b]}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <p
                 className="rounded-xl border px-3 py-2 text-[11px] leading-relaxed"
                 style={{
@@ -5179,10 +5502,23 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                   color: 'var(--theme-sub)',
                 }}
               >
-                <strong className="text-sky-300">Tip (No repeated certificate popups):</strong> In Firefox{' '}
-                <em>Settings → Privacy &amp; Security → Certificates</em>, choose{' '}
-                <strong style={{ color: 'var(--theme-text)' }}>Select one automatically</strong> (or check{' '}
-                <strong style={{ color: 'var(--theme-text)' }}>Remember this decision</strong> on the prompt).
+                {selectedBrowser === 'firefox' ? (
+                  <>
+                    <strong className="text-sky-300">Tip (No repeated certificate popups):</strong> In Firefox{' '}
+                    <em>Settings → Privacy &amp; Security → Certificates</em>, choose{' '}
+                    <strong style={{ color: 'var(--theme-text)' }}>Select one automatically</strong> (or check{' '}
+                    <strong style={{ color: 'var(--theme-text)' }}>Remember this decision</strong> on the prompt).
+                  </>
+                ) : (
+                  <>
+                    <strong className="text-sky-300">One-time setup (stays loaded on restart):</strong> Open{' '}
+                    <strong style={{ color: 'var(--theme-text)' }}>
+                      {selectedBrowser === 'edge' ? 'edge://extensions' : 'chrome://extensions'}
+                    </strong>
+                    , enable <strong style={{ color: 'var(--theme-text)' }}>Developer Mode</strong>, click{' '}
+                    <strong style={{ color: 'var(--theme-text)' }}>Load unpacked</strong>, and select the extension folder.
+                  </>
+                )}
               </p>
 
               <div className="space-y-3 border-t pt-4" style={{ borderColor: 'var(--theme-border)' }}>
@@ -5219,17 +5555,21 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                         ? isReadyCurrent
                           ? 'Checking connection...'
                           : extNeedsUpdate
-                            ? 'Updating Firefox extension...'
-                            : 'Setting up Firefox...'
+                            ? `Updating ${selectedBrowserLabel} extension...`
+                            : `Setting up ${selectedBrowserLabel}...`
                         : isReadyCurrent
                           ? 'Connected — Refresh Status'
                           : extNeedsUpdate
-                            ? isDesktop
-                              ? `Update Extension to v${LATEST_FIREFOX_EXT_VERSION_STR}`
-                              : `Download Extension v${LATEST_FIREFOX_EXT_VERSION_STR}`
+                            ? selectedBrowser === 'firefox'
+                              ? isDesktop
+                                ? `Update Extension to v${LATEST_FIREFOX_EXT_VERSION_STR}`
+                                : `Download Extension v${LATEST_FIREFOX_EXT_VERSION_STR}`
+                              : isDesktop
+                                ? `Update ${selectedBrowserLabel} Extension to v${LATEST_FIREFOX_EXT_VERSION_STR}`
+                                : `Download ${selectedBrowserLabel} Bridge`
                             : isDesktop
-                              ? '1-Click Firefox Setup'
-                              : 'Download Firefox Bridge'}
+                              ? `1-Click ${selectedBrowserLabel} Setup`
+                              : `Download ${selectedBrowserLabel} Bridge`}
                     </button>
                   );
                 })()}
@@ -5497,12 +5837,30 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
             ? inspectedPoint.actualOutput - inspectedPoint.marketDot
             : null;
 
+        const formatProbableBreachFlag = (raw?: string): 'Y' | 'N' | '--' => {
+          const t = String(raw || '').trim();
+          if (!t) return '--';
+          const parts = t
+            .split(/\s*\/\s*|\s*,\s*/)
+            .map((p) => p.trim())
+            .filter(Boolean);
+          if (parts.length === 0) return '--';
+          const isActive = parts.some(
+            (p) => !/^(-|--|n\/?a|no|n|false|0(?:\.0+)?|none|normal|clear|compliant|ok)$/i.test(p)
+          );
+          return isActive ? 'Y' : 'N';
+        };
+        const inspectedBreachFlag = formatProbableBreachFlag(inspectedPoint?.probableBreach);
+        const visibleBreachCount = visiblePoints.filter(
+          (p) => formatProbableBreachFlag(p.probableBreach) === 'Y'
+        ).length;
+
         // Chart geometry
         const chartW = 860;
-        const chartH = 310;
+        const chartH = 316;
         const padL = 56;
         const padR = 24;
-        const padT = 22;
+        const padT = 28;
         const padB = 38;
         const plotW = chartW - padL - padR;
         const plotH = chartH - padT - padB;
@@ -5547,36 +5905,105 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
         const yFor = (val: number) => padT + plotH - ((val - yMin) / yRange) * plotH;
         const zeroYClamped = Math.min(padT + plotH, Math.max(padT, yFor(0)));
 
-        const buildPath = (getter: (p: ComplianceDataPoint) => number | null) => {
-          let d = '';
-          let penDown = false;
+        // Overshoot-free monotone cubic Hermite spline (Fritsch-Carlson)
+        // Keeps curves silky smooth while passing through every exact MW point
+        // and never bowing past flat plateaus or below 0 MW.
+        const buildSmoothSegmentCommands = (coords: Array<{ x: number; y: number }>, includeMove: boolean) => {
+          const n = coords.length;
+          if (n === 0) return '';
+          let d = includeMove ? `M ${coords[0].x.toFixed(1)} ${coords[0].y.toFixed(1)} ` : '';
+          if (n === 1) return d;
+          if (n === 2) {
+            return `${d}L ${coords[1].x.toFixed(1)} ${coords[1].y.toFixed(1)} `;
+          }
+
+          const dx: number[] = new Array(n - 1);
+          const m: number[] = new Array(n - 1);
+          for (let i = 0; i < n - 1; i++) {
+            dx[i] = Math.max(0.001, coords[i + 1].x - coords[i].x);
+            m[i] = (coords[i + 1].y - coords[i].y) / dx[i];
+          }
+
+          const t: number[] = new Array(n);
+          t[0] = m[0];
+          t[n - 1] = m[n - 2];
+          for (let i = 1; i < n - 1; i++) {
+            if (m[i - 1] * m[i] <= 0) {
+              t[i] = 0;
+            } else {
+              t[i] = (m[i - 1] + m[i]) / 2;
+            }
+          }
+
+          for (let i = 0; i < n - 1; i++) {
+            if (Math.abs(m[i]) < 1e-6) {
+              t[i] = 0;
+              t[i + 1] = 0;
+            } else {
+              const a = t[i] / m[i];
+              const b = t[i + 1] / m[i];
+              const s = a * a + b * b;
+              if (s > 9) {
+                const tau = 3 / Math.sqrt(s);
+                t[i] = tau * a * m[i];
+                t[i + 1] = tau * b * m[i];
+              }
+            }
+          }
+
+          for (let i = 0; i < n - 1; i++) {
+            const p0 = coords[i];
+            const p1 = coords[i + 1];
+            const h = dx[i] / 3;
+            const cx1 = p0.x + h;
+            const cy1 = p0.y + t[i] * h;
+            const cx2 = p1.x - h;
+            const cy2 = p1.y - t[i + 1] * h;
+            d += `C ${cx1.toFixed(1)} ${cy1.toFixed(1)}, ${cx2.toFixed(1)} ${cy2.toFixed(1)}, ${p1.x.toFixed(1)} ${p1.y.toFixed(1)} `;
+          }
+          return d;
+        };
+
+        const collectContiguousRuns = (getter: (p: ComplianceDataPoint) => number | null) => {
+          const runs: Array<Array<{ x: number; y: number }>> = [];
+          let current: Array<{ x: number; y: number }> = [];
           visiblePoints.forEach((p, idx) => {
             const v = getter(p);
             if (v === null) {
-              penDown = false;
+              if (current.length > 0) {
+                runs.push(current);
+                current = [];
+              }
               return;
             }
-            const x = xFor(idx).toFixed(1);
-            const y = yFor(v).toFixed(1);
-            d += `${penDown ? 'L' : 'M'} ${x} ${y} `;
-            penDown = true;
+            current.push({ x: xFor(idx), y: yFor(v) });
           });
-          return d.trim();
+          if (current.length > 0) runs.push(current);
+          return runs;
+        };
+
+        const buildPath = (getter: (p: ComplianceDataPoint) => number | null) => {
+          return collectContiguousRuns(getter)
+            .map((run) => buildSmoothSegmentCommands(run, true))
+            .join('')
+            .trim();
         };
 
         const dotPath = buildPath((p) => p.marketDot);
         const actualPath = buildPath((p) => p.actualOutput);
 
         const buildAreaPath = (getter: (p: ComplianceDataPoint) => number | null) => {
-          const coords: Array<{ x: number; y: number }> = [];
-          visiblePoints.forEach((p, idx) => {
-            const v = getter(p);
-            if (v !== null) coords.push({ x: xFor(idx), y: yFor(v) });
-          });
-          if (coords.length < 2) return '';
           const baseLineY = zeroYClamped.toFixed(1);
-          const lineSegs = coords.map((c) => `L ${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(' ');
-          return `M ${coords[0].x.toFixed(1)} ${baseLineY} ${lineSegs} L ${coords[coords.length - 1].x.toFixed(1)} ${baseLineY} Z`;
+          return collectContiguousRuns(getter)
+            .filter((run) => run.length >= 2)
+            .map((run) => {
+              const first = run[0];
+              const last = run[run.length - 1];
+              const curve = buildSmoothSegmentCommands(run, false);
+              return `M ${first.x.toFixed(1)} ${baseLineY} L ${first.x.toFixed(1)} ${first.y.toFixed(1)} ${curve}L ${last.x.toFixed(1)} ${baseLineY} Z `;
+            })
+            .join('')
+            .trim();
         };
         const actualArea = buildAreaPath((p) => p.actualOutput);
 
@@ -5744,7 +6171,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                         className="btn-3d rounded-xl px-3 py-1.5 text-xs font-bold text-white"
                         style={{ backgroundColor: 'var(--theme-acc3)' }}
                       >
-                        Open Firefox Setup
+                        Open {selectedBrowserLabel} Setup
                       </button>
                     )}
                   </div>
@@ -5876,12 +6303,28 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                     className="rounded-2xl border px-4 py-3"
                     style={{ backgroundColor: 'var(--theme-panel)', borderColor: 'var(--theme-border)' }}
                   >
-                    <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: 'var(--theme-sub)' }}>
-                      {hoveredComplianceIdx !== null
-                        ? 'Hovered Interval End'
-                        : complianceFilterMode === 'custom'
-                          ? 'Selected Interval End'
-                          : 'Latest Interval End'}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-bold uppercase tracking-wider" style={{ color: 'var(--theme-sub)' }}>
+                        {hoveredComplianceIdx !== null
+                          ? 'Hovered Interval End'
+                          : complianceFilterMode === 'custom'
+                            ? 'Selected Interval End'
+                            : 'Latest Interval End'}
+                      </span>
+                      {inspectedPoint && (
+                        <span
+                          className={`font-mono-tabular shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-extrabold ${
+                            inspectedBreachFlag === 'Y'
+                              ? 'bg-rose-500/20 text-rose-300'
+                              : inspectedBreachFlag === 'N'
+                                ? 'bg-emerald-500/15 text-emerald-300'
+                                : 'bg-white/10 text-slate-300'
+                          }`}
+                          title="Probable Breach Flag"
+                        >
+                          Breach: {inspectedBreachFlag}
+                        </span>
+                      )}
                     </div>
                     <div className="mt-1 font-mono-tabular text-lg font-extrabold">
                       {inspectedPoint ? inspectedPoint.intervalEnd : '--'}
@@ -5953,6 +6396,18 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                       <span className="inline-flex items-center gap-1.5 text-emerald-300">
                         <span className="inline-block h-0.5 w-5 bg-emerald-400" />
                         Actual Output (MW)
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 text-rose-300">
+                        <span className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full bg-rose-500/25 text-[8px] font-black text-rose-300">
+                          Y
+                        </span>
+                        Probable Breach{visibleBreachCount > 0 ? ` (${visibleBreachCount})` : ''}
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 text-emerald-300/80">
+                        <span className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full bg-emerald-500/20 text-[8px] font-black text-emerald-300">
+                          N
+                        </span>
+                        No Breach
                       </span>
                       {yMin < 0 && yMax > 0 && (
                         <span className="inline-flex items-center gap-1.5 text-amber-300">
@@ -6027,7 +6482,7 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                       {complianceLoading ? (
                         <>
                           <RefreshCw className="h-6 w-6 animate-spin" style={{ color: 'var(--theme-glow)' }} />
-                          <div className="text-xs font-bold">Reading Compliance tab from Firefox...</div>
+                          <div className="text-xs font-bold">Reading Compliance tab from {selectedBrowserLabel}...</div>
                         </>
                       ) : (
                         <>
@@ -6060,9 +6515,13 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                       >
                         <defs>
                           <linearGradient id="actualAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="0%" stopColor="#10B981" stopOpacity="0.24" />
-                            <stop offset="100%" stopColor="#10B981" stopOpacity="0.01" />
+                            <stop offset="0%" stopColor="#10B981" stopOpacity="0.28" />
+                            <stop offset="65%" stopColor="#10B981" stopOpacity="0.08" />
+                            <stop offset="100%" stopColor="#10B981" stopOpacity="0.0" />
                           </linearGradient>
+                          <clipPath id="compliancePlotClip">
+                            <rect x={padL - 4} y={padT - 8} width={plotW + 8} height={plotH + 16} />
+                          </clipPath>
                         </defs>
 
                         {/* Horizontal Y gridlines & labels */}
@@ -6158,33 +6617,101 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                           />
                         )}
 
-                        {/* Actual Output Area + Solid Line */}
-                        {actualArea && <path d={actualArea} fill="url(#actualAreaGrad)" />}
-                        {actualPath && (
-                          <path
-                            d={actualPath}
-                            fill="none"
-                            stroke="#10B981"
-                            strokeWidth="2.75"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          />
-                        )}
+                        {/* Probable Breach Flag continuous span highlight (prev point -> current point) */}
+                        {visiblePoints.map((p, idx) => {
+                          const flag = formatProbableBreachFlag(p.probableBreach);
+                          if (flag === '--') return null;
+                          const isFocused = idx === activeIdxForMarker;
+                          const cx = xFor(idx);
+                          const spanX1 =
+                            visiblePoints.length <= 1 ? padL : idx === 0 ? cx : xFor(idx - 1);
+                          const spanX2 = visiblePoints.length <= 1 ? padL + plotW : cx;
+                          const spanW = Math.max(0, spanX2 - spanX1);
+                          const showTopLabel =
+                            flag === 'Y' || isFocused || visiblePoints.length <= 24;
+                          return (
+                            <g key={`pb_${idx}`}>
+                              {spanW > 0 && (
+                                <rect
+                                  x={spanX1}
+                                  y={padT}
+                                  width={spanW}
+                                  height={plotH}
+                                  shapeRendering="crispEdges"
+                                  fill={flag === 'Y' ? '#F43F5E' : '#10B981'}
+                                  fillOpacity={
+                                    flag === 'Y'
+                                      ? isFocused
+                                        ? '0.26'
+                                        : '0.16'
+                                      : isFocused
+                                        ? '0.18'
+                                        : '0.09'
+                                  }
+                                />
+                              )}
+                              {showTopLabel && (
+                                <g transform={`translate(${cx}, ${padT - 13})`}>
+                                  <circle
+                                    r={isFocused ? 8 : 6.5}
+                                    fill={flag === 'Y' ? '#E11D48' : '#065F46'}
+                                    fillOpacity={flag === 'Y' ? '0.92' : isFocused ? '0.9' : '0.6'}
+                                    stroke={flag === 'Y' ? '#FDA4AF' : '#6EE7B7'}
+                                    strokeWidth={isFocused ? '1.2' : '0.7'}
+                                  />
+                                  <text
+                                    y="3"
+                                    textAnchor="middle"
+                                    fontSize="8.5"
+                                    fontWeight="bold"
+                                    fill="#FFFFFF"
+                                    fontFamily="monospace"
+                                  >
+                                    {flag}
+                                  </text>
+                                </g>
+                              )}
+                            </g>
+                          );
+                        })}
 
-                        {/* Market DOT Crisp Dashed Line */}
-                        {dotPath && (
-                          <path
-                            d={dotPath}
-                            fill="none"
-                            stroke="#38BDF8"
-                            strokeWidth="2.25"
-                            strokeDasharray="6 4"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          />
-                        )}
+                        {/* Actual Output Smooth Area + Solid Curve */}
+                        <g clipPath="url(#compliancePlotClip)">
+                          {actualArea && (
+                            <path
+                              d={actualArea}
+                              fill="url(#actualAreaGrad)"
+                              style={{ transition: 'd 220ms ease-out' }}
+                            />
+                          )}
+                          {actualPath && (
+                            <path
+                              d={actualPath}
+                              fill="none"
+                              stroke="#10B981"
+                              strokeWidth="2.75"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              style={{ transition: 'd 220ms ease-out' }}
+                            />
+                          )}
 
-                        {/* Point Dots (subtle when many points, clear on hover/latest/negative) */}
+                          {/* Market DOT Smooth Dashed Curve */}
+                          {dotPath && (
+                            <path
+                              d={dotPath}
+                              fill="none"
+                              stroke="#38BDF8"
+                              strokeWidth="2.2"
+                              strokeDasharray="7 5"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              style={{ transition: 'd 220ms ease-out' }}
+                            />
+                          )}
+                        </g>
+
+                        {/* Point Dots with soft focus halo */}
                         {visiblePoints.map((p, idx) => {
                           const isFocused = idx === activeIdxForMarker;
                           const hasNegative =
@@ -6195,24 +6722,48 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                           return (
                             <g key={`dots_${idx}`}>
                               {p.marketDot !== null && (
-                                <circle
-                                  cx={cx}
-                                  cy={yFor(p.marketDot)}
-                                  r={isFocused ? 5 : 2.5}
-                                  fill={p.marketDot < 0 ? '#FB7185' : '#38BDF8'}
-                                  stroke="#090D16"
-                                  strokeWidth={isFocused ? 1.5 : 0.75}
-                                />
+                                <>
+                                  {isFocused && (
+                                    <circle
+                                      cx={cx}
+                                      cy={yFor(p.marketDot)}
+                                      r={9}
+                                      fill={p.marketDot < 0 ? '#FB7185' : '#38BDF8'}
+                                      fillOpacity="0.2"
+                                    />
+                                  )}
+                                  <circle
+                                    cx={cx}
+                                    cy={yFor(p.marketDot)}
+                                    r={isFocused ? 5 : 2.25}
+                                    fill={p.marketDot < 0 ? '#FB7185' : '#38BDF8'}
+                                    stroke="#090D16"
+                                    strokeWidth={isFocused ? 1.5 : 0.75}
+                                    style={{ transition: 'r 140ms ease-out, cx 140ms ease-out, cy 140ms ease-out' }}
+                                  />
+                                </>
                               )}
                               {p.actualOutput !== null && (
-                                <circle
-                                  cx={cx}
-                                  cy={yFor(p.actualOutput)}
-                                  r={isFocused ? 5.5 : hasNegative ? 3.5 : 2.5}
-                                  fill={p.actualOutput < 0 ? '#FB7185' : '#10B981'}
-                                  stroke="#090D16"
-                                  strokeWidth={isFocused ? 1.5 : 0.75}
-                                />
+                                <>
+                                  {isFocused && (
+                                    <circle
+                                      cx={cx}
+                                      cy={yFor(p.actualOutput)}
+                                      r={10}
+                                      fill={p.actualOutput < 0 ? '#FB7185' : '#10B981'}
+                                      fillOpacity="0.22"
+                                    />
+                                  )}
+                                  <circle
+                                    cx={cx}
+                                    cy={yFor(p.actualOutput)}
+                                    r={isFocused ? 5.5 : hasNegative ? 3.5 : 2.25}
+                                    fill={p.actualOutput < 0 ? '#FB7185' : '#10B981'}
+                                    stroke="#090D16"
+                                    strokeWidth={isFocused ? 1.5 : 0.75}
+                                    style={{ transition: 'r 140ms ease-out, cx 140ms ease-out, cy 140ms ease-out' }}
+                                  />
+                                </>
                               )}
                             </g>
                           );
@@ -6221,8 +6772,9 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                         {/* Hover Readout Box */}
                         {hoveredComplianceIdx !== null && visiblePoints[hoveredComplianceIdx] && (() => {
                           const hp = visiblePoints[hoveredComplianceIdx];
-                          const boxW = 186;
-                          const boxH = 66;
+                          const hpBreach = formatProbableBreachFlag(hp.probableBreach);
+                          const boxW = 192;
+                          const boxH = 84;
                           const anchorX = xFor(hoveredComplianceIdx);
                           const boxX =
                             anchorX + boxW + 16 > chartW - padR
@@ -6235,7 +6787,11 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                                 height={boxH}
                                 rx="10"
                                 fill="rgba(9, 13, 22, 0.92)"
-                                stroke="rgba(148, 163, 184, 0.35)"
+                                stroke={
+                                  hpBreach === 'Y'
+                                    ? 'rgba(251, 113, 133, 0.65)'
+                                    : 'rgba(148, 163, 184, 0.35)'
+                                }
                               />
                               <text x="10" y="18" fontSize="10.5" fontWeight="bold" fill="#F8FAFC" fontFamily="monospace">
                                 Interval: {hp.intervalEnd}
@@ -6245,6 +6801,22 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
                               </text>
                               <text x="10" y="55" fontSize="10.5" fontWeight="bold" fill="#34D399" fontFamily="monospace">
                                 Actual Out: {hp.actualOutput !== null ? `${hp.actualOutput.toFixed(2)} MW` : '--'}
+                              </text>
+                              <text
+                                x="10"
+                                y="73"
+                                fontSize="10.5"
+                                fontWeight="bold"
+                                fill={
+                                  hpBreach === 'Y'
+                                    ? '#FB7185'
+                                    : hpBreach === 'N'
+                                      ? '#34D399'
+                                      : '#94A3B8'
+                                }
+                                fontFamily="monospace"
+                              >
+                                Breach Flag: {hpBreach}
                               </text>
                             </g>
                           );
@@ -6360,6 +6932,12 @@ export const Option4Nomination: React.FC<Option4NominationProps> = ({
           </div>
         );
       })()}
+
+      <Option4HelpModal
+        isOpen={showHelpModal}
+        onClose={() => setShowHelpModal(false)}
+        onLog={onLog}
+      />
 
     </OptionShell>
   );
